@@ -28,7 +28,7 @@ export function resetNativeSubagentsWarning(): void { warnedOffIgnored = false; 
 
 // Scope native workers to CLI tools. In particular, do not inherit the
 // parent's PilotSwarm tools or loaded durable-agent definitions.
-export const NATIVE_SUBAGENT_TOOLS = ["view", "grep", "rg", "glob", "bash", "powershell", "read_bash", "read_powershell", "list_bash", "stop_bash", "stop_powershell"];
+export const NATIVE_SUBAGENT_TOOLS = ["view", "grep", "rg", "glob", "bash", "powershell", "read_bash", "read_powershell", "list_bash", "stop_bash", "stop_powershell", "list_powershell"];
 export const NATIVE_BUILTIN_AGENTS = ["explore", "task", "general-purpose", "code-review", "research", "security-review", "rubber-duck", "rem-agent"];
 export const UNADOPTED_RUNTIME_TOOLS = [
     "semantic_code_search", "run_dynamic_workflow", "dynamic_workflows_manage",
