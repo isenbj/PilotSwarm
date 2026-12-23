@@ -1,6 +1,6 @@
 ---
 name: workflow-limits
-description: "Size limits, session/Workflow depth (max level 2), and parallel continued-session rules for Workflow runs: inputs, outputs, joins, carry, messages, child results, variables, and script tool calls."
+description: "Size limits, session/Workflow depth (max level 2), parallel continued-session rules, and limits.resetAt for runs that never end: inputs, outputs, joins, carry, messages, child results, variables, script tool calls."
 ---
 
 # Workflow limits
@@ -79,6 +79,26 @@ In practice (effective levels in parentheses):
 - Width limits apply alongside depth: at most 100 sub-agents that have not ended
   (idle ones included) and active Workflows per session; 64 parallel branches (16 concurrent), 100 states, and
   1,000 state visits by default (10,000 max) per Workflow.
+
+## A run that never ends: `limits.resetAt`
+
+Every visit, waits included, counts toward `limits.maxNodeExecutions`
+(at most 10,000). A monitor that loops for as long as it is needed
+(watch, act, wait, again) reaches that limit in the end. Name the loop's
+wait in `limits.resetAt`; each time the run enters it, the count starts
+again from that wait, so the limit bounds one round, not the whole run:
+
+```yaml
+limits: { maxNodeExecutions: 200, resetAt: [pause] }
+```
+
+- Only `wait` states outside a parallel body (1 to 8 of them): there the run
+  holds no other work. Set the limit to the longest round, branches included,
+  plus room for the exit.
+- A round that passes no reset wait still fails with `limit_exceeded`.
+- `maxVisits` still counts every visit of the run. Leave out
+  `limits.timeoutSeconds` (at most 30 days).
+- Stop the loop yourself: a count or a date in its data, or a cancel.
 
 ## Continued agent sessions in parallel states
 

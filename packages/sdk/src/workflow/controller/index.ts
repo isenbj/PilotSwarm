@@ -335,6 +335,20 @@ function* controlRun(ctx: OrchestrationContext, input: ControllerInput): Generat
         return null;
     };
 
+    /**
+     * limits.resetAt: the run entered one of its reset waits (outside any branch, so it holds no other work). The count of
+     * visits starts again from this wait, which is its first, and the visit numbers of branches that ended are dropped:
+     * their scopes are never entered again, so the state carried by continue-as-new stays bounded in a loop that never ends.
+     */
+    const resetCount = (): void => {
+        state.resetSteps = state.steps - 1;
+        const running = new Set((state.parallels ?? []).map(parallel => parallel.nodeExecutionId));
+        for (const key of Object.keys(state.ordinals)) {
+            const scope = parseBranchScope(key.slice(0, key.lastIndexOf("/")));
+            if (scope !== null && !running.has(scope.parallelNodeExecutionId)) delete state.ordinals[key];
+        }
+    };
+
     // ── Parallel states (design 02 parallel scope and join) ──
     const parallels = (): ControllerParallel[] => (state.parallels ??= []);
     const branchesOf = (parallel: ControllerParallel) => state.cursors.filter(item => parseBranchScope(item.scopeId)?.parallelNodeExecutionId === parallel.nodeExecutionId);
@@ -632,7 +646,8 @@ function* controlRun(ctx: OrchestrationContext, input: ControllerInput): Generat
             if (cursor.pending !== null || stopping !== null || !state.cursors.includes(cursor)) continue;
             const node: ControllerPlan["nodes"][string] | undefined = plan.nodes[cursor.nodeId];
             expect(node !== undefined, `plan has no state ${cursor.nodeId}`);
-            if (state.steps >= plan.maxNodeExecutions) {
+            const limit = state.resetSteps !== undefined && plan.reset !== undefined ? plan.reset.maxNodeExecutions : plan.maxNodeExecutions;
+            if (state.steps - (state.resetSteps ?? 0) >= limit) {
                 // Review R2-RT-1: the limit ends the run where it would admit, so a run read now as past its deadline,
                 // stopping or paused is not ended by it here (an admission's order); a paused one at its limit ends after the resume.
                 const seen = parseCollectedWithStop(yield* storeTagged(ctx, R.collect, { runId: input.runId, nodeExecutionIds: [] }));
@@ -646,7 +661,7 @@ function* controlRun(ctx: OrchestrationContext, input: ControllerInput): Generat
                 if (seen.paused) { paused = true; break; }
                 return yield* finishRun(ctx, input.runId, { failure: {
                     nodeId: cursor.nodeId, nodeExecutionId: null, code: "limit_exceeded",
-                    message: `The run reached its limit of ${plan.maxNodeExecutions} node executions.`,
+                    message: `The run reached its limit of ${limit} node executions${state.resetSteps !== undefined ? " since it last entered a limits.resetAt wait" : ""}.`,
                 } });
             }
             const key = `${cursor.scopeId}/${cursor.nodeId}`;
@@ -679,6 +694,7 @@ function* controlRun(ctx: OrchestrationContext, input: ControllerInput): Generat
             state.ordinals[key] = ordinal;
             state.steps += 1;
             admittedThisExecution += 1;
+            if (node.type === "wait" && cursor.scopeId === ROOT_SCOPE && plan.reset?.at.includes(cursor.nodeId) === true) resetCount();
             if (cursor.nodeId === plan.catchAll) state.catchAllEntered = true;
             // A branch's terminal ends its branch (its output, checked against its own schema, is its result), not the run.
             if (node.type === "terminal" && cursor.scopeId !== ROOT_SCOPE) {
