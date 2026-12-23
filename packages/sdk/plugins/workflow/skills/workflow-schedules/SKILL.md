@@ -151,7 +151,9 @@ visit budget and a complete example.
   a `day_of_month: 31` wait can last two months.
 - Every visit, waits included, counts toward `limits.maxNodeExecutions`
   (default 1,000, at most 10,000). Count the visits per fire (3 in both
-  examples), multiply by the fires, and leave room for the exit.
+  examples), multiply by the fires, and leave room for the exit. A loop
+  with no end names its wait in `limits.resetAt`, so the limit counts one
+  round (`workflow-limits`).
 - `limits.timeoutSeconds` (at most 30 days) fails the whole run when it
   passes. Leave it out for a longer schedule and stop on a count or a date.
 - A running Workflow keeps its revision. To change a schedule, cancel the
