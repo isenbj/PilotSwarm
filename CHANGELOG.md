@@ -19,6 +19,18 @@ with "Failed after 3 attempts: ..." as before for any exhausted retry.
 bound together with a package id can never resolve, so that one still fails
 at once. The orchestration is unchanged.
 
+### A Workflow message too large for a session fails its step at once
+
+An agent session takes at most 61,440 bytes in one message. A larger one was
+refused by the session (`session.fifo_overflow`) and the Workflow was never
+told, so an agent step whose prompt (its input, schemas and task) was too large
+waited for its deadline. Now the Workflow measures every message before it
+queues it: an agent step's prompt, a `send` and a `request` that are too large
+fail the step with `invalid_input`, naming the size and the limit, and nothing
+is sent. A notice to the parent session that is too large is recorded as a
+failed notice. Keep an agent step's input under about 50 KB, and pass large
+data by artifact or fact key (`workflow-limits`).
+
 ### Deleting a provider moves its sessions to their default model
 
 Deleting a provider used to leave every session that named it waiting on a

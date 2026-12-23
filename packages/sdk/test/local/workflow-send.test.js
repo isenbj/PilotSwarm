@@ -512,6 +512,30 @@ describe("workflow messaging send", () => {
         } finally { await h.stop(); }
     });
 
+    it("P3: a message within its payload limit that a session cannot take in one message fails invalid_input at delivery, and nothing is queued", { timeout: TIMEOUT }, async () => {
+        const queue = testQueue();
+        const h = await harness(getEnv(), { queue });
+        try {
+            const alice = { provider: "test", subject: `alice-${randomUUID()}` };
+            const parent = await sessionOf(h, alice);
+            const peer = await sessionOf(h, alice);
+            const peerInbox = await inboxOf(h, peer.sessionId, 1);
+            // 12,000 "<" are 12 KB of payload, under its 16 KiB limit; the prompt escapes each one (\u003c), and the session
+            // stores that as JSON again, so the message is about 84 KB.
+            const run = await started(h, parent, SENDER({ recipient: '"${kv.peer}"', contract: "Note@1", extra: '    input: { note: "${inputs.note}" }\n' }),
+                { owner: alice, vars: { peer: peer.sessionId }, inputs: { ...BUILD, note: "<".repeat(12_000) } });
+            const ended = await finished(h.store, run.runId);
+            expect(ended).toMatchObject({ status: "failed", terminalOutput: { code: "invalid_input", details: { sessionId: peer.sessionId, limit: 61_440 } } });
+            expect(ended.terminalOutput.details.bytes).toBeGreaterThan(80_000);
+            expect(ended.terminalOutput.message).toMatch(/^The message of send state tell is \d+ bytes, over the 61440-byte limit of one message to an agent session\./);
+            expect(await tellOf(h.store, run.runId)).toMatchObject({ outcome: "invalid_input", resultKind: "runtime_error", winner: "delivery" });
+            expect(await h.store.listOutbox(run.runId)).toEqual([expect.objectContaining({ state: "failed", attempts: 0,
+                error: expect.objectContaining({ code: "invalid_input" }) })]);
+            expect(queue.calls.enqueue.filter(call => call.sessionId === peer.sessionId)).toEqual([]);
+            expect(await peerInbox.status()).toBe("Running");
+        } finally { await h.stop(); }
+    });
+
     it("decides the recipient again at delivery: a recipient deleted after the state was entered, or whose session orchestration ended or never started, is unavailable", { timeout: TIMEOUT }, async () => {
         const queue = testQueue();
         const h = await harness(getEnv(), { queue });

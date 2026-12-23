@@ -1252,6 +1252,35 @@ describe("workflow agent states: the controller", () => {
             await bare.stop();
         }
     });
+
+    it("P3: a prompt larger than a session takes fails the state invalid_input at once, before any child is created", { timeout: TIMEOUT }, async () => {
+        const h = await harness(getEnv());
+        try {
+            // As reported from a downstream run: about 85 KB handed to an agent state, which waited for its deadline (here an hour).
+            const yaml = AGENT_YAML().replace('initialInput: { head: "abc" }',
+                'inputs: { schema: { type: object, required: [head], properties: { head: { type: string } } } }\ninitialInput: { head: "${inputs.head}" }');
+            const parent = randomUUID();
+            await h.catalog.createSession(parent, {});
+            const created = await createWorkflow(h.host, {
+                workflowSessionId: randomUUID(), parentSessionId: parent, yaml, actor: ACTOR, operationId: "start",
+                start: { inputs: { head: "x".repeat(85_000) } },
+            });
+            expect(created.receipt.valid, JSON.stringify(created.receipt.diagnostics)).toBe(true);
+            const runId = created.receipt.run.runId;
+            const startedAt = Date.now();
+            expect(await ended(h, runId)).toMatchObject({ status: "failed", terminalNodeId: "failed" });
+            expect(Date.now() - startedAt).toBeLessThan(testTime.ms(30_000));
+            const review = (await h.store.listNodeExecutions(runId)).find(node => node.nodeId === "review");
+            expect(review).toMatchObject({ outcome: "invalid_input", resultKind: "runtime_error", winner: "controller",
+                error: { code: "invalid_input", details: { limit: 61_440 } } });
+            expect(review.error.details.bytes).toBeGreaterThan(85_000);
+            expect(review.error.message).toMatch(/^The prompt of agent state review is \d+ bytes, over the 61440-byte limit of one message to an agent session\. Nothing was sent\./);
+            expect(h.spawns).toEqual([]);
+            expect(await h.client.getStatus(`session-${workflowAgentChildSessionId(review.nodeExecutionId)}`)).toMatchObject({ status: "NotFound" });
+        } finally {
+            await h.stop();
+        }
+    });
 });
 
 /**
