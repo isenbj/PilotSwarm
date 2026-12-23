@@ -6,6 +6,19 @@
 the earlier `cms_provider_delete` signature callable; keep it in place on
 rollback.
 
+### A turn retries when its bound agent package is not installed yet
+
+Right after a worker starts, its host may not have installed its agent
+packages yet. A session bound to one of them failed its turn at once, with no
+retry: "The bound agent package ... is no longer available to this session."
+A Workflow agent step whose session resumed in those seconds failed with it.
+Now that error is retryable: the turn takes the orchestration's generic
+bounded retry (3 attempts, 15 then 30 seconds apart) before the session fails,
+with "Failed after 3 attempts: ..." as before for any exhausted retry.
+`BoundAgentPackageUnavailableError` has a `retryable` flag. A deployment agent
+bound together with a package id can never resolve, so that one still fails
+at once. The orchestration is unchanged.
+
 ### Deleting a provider moves its sessions to their default model
 
 Deleting a provider used to leave every session that named it waiting on a

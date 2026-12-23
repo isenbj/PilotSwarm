@@ -405,6 +405,8 @@ test("removing a deployment definition fails closed instead of adopting a privat
     await assert.rejects(h.manager.getOrCreate("child", deploymentBinding, { turnIndex: 1 }), error => {
         assert.equal(error.code, "BOUND_AGENT_PACKAGE_UNAVAILABLE");
         assert.match(error.message, /bound deployment agent "analyst"/);
+        // It may come back (as it does below), so the turn is retried a bounded number of times before the session fails.
+        assert.equal(error.retryable, true);
         return true;
     });
     assert.equal(h.manager.get("child"), null);
@@ -418,7 +420,7 @@ test("deployment pin cannot borrow a package tool or coexist with a package pin"
     addDeployment(h);
     await assert.rejects(h.manager.getOrCreate("conflict", {
         ...deploymentBinding, boundAgentPackageId: "private-package",
-    }, { turnIndex: 0 }), { code: "BOUND_AGENT_PACKAGE_UNAVAILABLE" });
+    }, { turnIndex: 0 }), { code: "BOUND_AGENT_PACKAGE_UNAVAILABLE", retryable: false });
     h.defaults.agentPromptLookup.analyst.copies = [{ ...deploymentCopy, toolNames: ["catalog"] }];
     await assert.rejects(h.manager.getOrCreate("borrow", deploymentBinding, { turnIndex: 0 }), { code: "PACKAGE_TOOL_REQUIRES_BOUND_AGENT" });
     assert.equal(h.calls.length, 0);
