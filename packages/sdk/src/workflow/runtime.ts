@@ -132,6 +132,8 @@ import {
 import { randomUUID } from "node:crypto";
 import { workflowAgentChildSessionId, workflowAgentSessionId, workflowAgentSessionContinues } from "./agent-ids.js";
 import { readStoredAgentModels, readStoredDecisionProviderBindings, type WorkflowAgentModelChoice } from "./agent-models.js";
+import { workflowAgentPromptSender } from "./agent-host.js";
+import { workflowSessionMessageTooLarge } from "./session-message-size.js";
 import {
     ACTIVE_RUN_STATUSES,
     nodeExecutionIdFor, typedInputRequestSha256, WORKFLOW_INBOX_LIMITS, WORKFLOW_INPUT_TTL_SECONDS,
@@ -684,8 +686,8 @@ export interface WorkflowAgentSpawnRequest {
  * spawn creates the child session, or finds the one an earlier
  * attempt created (its id is stable), and gives it its first prompt once.
  * A refusal no retry can change (an unknown or invisible agent definition,
- * or one the workflow's owner may not use) is returned; anything else
- * throws, and the attempt is tried again.
+ * one the workflow's owner may not use, or a prompt larger than a session
+ * takes) is returned; anything else throws, and the attempt is tried again.
  */
 /**
  * OF-S2-7 review OF7-R8: what a visit's agent session runs on, read from its session row right after its spawn: its model,
@@ -700,7 +702,7 @@ export interface WorkflowAgentModelUsed {
 
 export interface WorkflowAgentNodeHost {
     spawn(request: WorkflowAgentSpawnRequest): Promise<{ spawned: true; used?: WorkflowAgentModelUsed | null }
-        | { refused: { code: "unavailable" | "forbidden"; message: string } }>;
+        | { refused: { code: "unavailable" | "forbidden" | "invalid_input"; message: string } }>;
 }
 
 export interface WorkflowActivityRuntime {
@@ -3744,7 +3746,11 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
      * (recordDelivery): the message delivered with its receipt, and the state
      * sent with the receipt as its output.
      * - An agent session: the message is queued with the exchange's stable
-     *   client message id. The status read and the enqueue are not one step:
+     *   client message id. A message larger than a session takes in one
+     *   message (WORKFLOW_SESSION_MESSAGE_MAX_BYTES) fails the state
+     *   invalid_input instead, with nothing queued (the session would
+     *   refuse it without telling the workflow). The status read and the
+     *   enqueue are not one step:
      *   a session whose orchestration ends in between may never read the
      *   message. A failure after the queue accepted the message and before the
      *   record queues it again with the same id: delivery is at least once.
@@ -3797,22 +3803,28 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         // outbox lock. A failed read fails this attempt before its count, with nothing enqueued.
         const durable = message.recipientKind === "agent" && !ended && deps.workflowIntake?.() === true
             && intakeCapableVersion(await queue.version?.(recipient) ?? null);
+        // A session refuses a message over its queue's item limit and never tells the Workflow; the send fails instead.
+        const clientMessageId = workflowSendClientMessageId(message.workflowSessionId, message.runId, message.nodeExecutionId);
+        const prompt = message.recipientKind === "agent" ? workflowSendPrompt({ ...message, stateId: executed.nodeId }) : null;
+        const tooLarge = prompt === null ? null : workflowSessionMessageTooLarge(`The message of send state ${executed.nodeId}`, prompt,
+            { clientMessageId, sender: workflowRuntimeSender("message") });
         const begun = await store.beginDelivery(input.nodeExecutionId, {
             refused: {
                 unavailable: atDelivery(recipientRefusalResult("unavailable", recipient)),
                 forbidden: atDelivery(recipientRefusalResult("forbidden", recipient)),
             },
-            ended: ended ? atDelivery(endedRecipientResult(recipient, status!)) : null,
+            ended: ended ? atDelivery(endedRecipientResult(recipient, status!))
+                : tooLarge ? atDelivery(runtimeError("invalid_input", tooLarge.message, { sessionId: recipient, bytes: tooLarge.bytes, limit: tooLarge.limit }))
+                : null,
             delivered,
         }, { durable, attemptToken: randomUUID() });
         if (begun.kind !== "deliver") return { kind: begun.kind, outcome: begun.node.outcome };
         let delivery: { clientMessageId: string | null; input: WorkflowSendInputAcceptance | null; intake?: "durable" };
         if (begun.message.recipientKind === "agent") {
-            const clientMessageId = workflowSendClientMessageId(message.workflowSessionId, message.runId, message.nodeExecutionId);
             // A durable exchange's every copy carries the intake envelope (its count made it durable); a legacy one's none.
             const workflowIntake = begun.durable === true ? workflowSendIntakeEnvelope(begun.message) : null;
             await queue.enqueue(recipient, {
-                prompt: workflowSendPrompt({ ...message, stateId: executed.nodeId }),
+                prompt: prompt ?? workflowSendPrompt({ ...message, stateId: executed.nodeId }),
                 sender: workflowRuntimeSender("message"), clientMessageId,
                 ...(workflowIntake ? { workflowIntake } : {}),
             });
@@ -3978,15 +3990,24 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
             const stored = readStoredAgentModels(run.agentModels);
             if ("error" in stored) return fail({ ...runtimeError("invalid_input", stored.error), winner: "controller" });
             const agentModel = stored.models?.[state.id] ?? null;
+            const clientMessageId = workflowAgentClientMessageId(run.workflowSessionId, run.runId, input.nodeExecutionId);
+            const prompt = cycle === null ? workflowAgentPrompt({ ...promptOf, continues, ...(rerunRecap ? { rerunRecap } : {}) })
+                : restartFrom !== null ? workflowAgentPrompt({ ...promptOf, continues, restart: { ...cycle, endedSessionId: restartFrom } })
+                : workflowAgentCyclePrompt({ ...promptOf, ...cycle });
+            // A session refuses a message over its queue's item limit and never tells the Workflow, so the state would
+            // wait for its deadline. It fails here at once, before any session is created or sent anything.
+            const tooLarge = workflowSessionMessageTooLarge(`The prompt of agent state ${state.id}`, prompt,
+                { clientMessageId, sender: workflowAgentPromptSender(run.workflowSessionId) });
+            if (tooLarge) {
+                return fail({ ...runtimeError("invalid_input", tooLarge.message,
+                    { childSessionId: invocation.childSessionId, bytes: tooLarge.bytes, limit: tooLarge.limit }), winner: "controller" });
+            }
             const spawned = await host.spawn({
                 childSessionId: invocation.childSessionId, workflowSessionId: run.workflowSessionId, controllingSessionId: invocation.controllingSessionId,
                 runId: run.runId, nodeExecutionId: input.nodeExecutionId, stateId: state.id, task: invocation.task, deadlineAt,
                 ...(agentModel ? { agentModel } : {}),
                 ...(run.mode === "test" ? { testRun: true } : {}),
-                clientMessageId: workflowAgentClientMessageId(run.workflowSessionId, run.runId, input.nodeExecutionId),
-                prompt: cycle === null ? workflowAgentPrompt({ ...promptOf, continues, ...(rerunRecap ? { rerunRecap } : {}) })
-                    : restartFrom !== null ? workflowAgentPrompt({ ...promptOf, continues, restart: { ...cycle, endedSessionId: restartFrom } })
-                    : workflowAgentCyclePrompt({ ...promptOf, ...cycle }),
+                clientMessageId, prompt,
             });
             if ("refused" in spawned) {
                 return fail({ ...runtimeError(spawned.refused.code, spawned.refused.message, { childSessionId: invocation.childSessionId }), winner: "controller" });
@@ -4635,7 +4656,9 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
      * response capability (an agent session at the intake version or later,
      * WORKFLOW_INTAKE_MIN_RECIPIENT_VERSION, and, when the worker can tell,
      * with the response tool), fails the request in the attempt's transaction
-     * (store.beginRequestDelivery). Otherwise the request is queued for its
+     * (store.beginRequestDelivery), as does a request larger than a session
+     * takes in one message (invalid_input). Otherwise the request is
+     * queued for its
      * responder with its stable client message id, and the delivery is
      * recorded; the request then waits for its response.
      */
@@ -4659,24 +4682,27 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         const version = ended ? null : await queue.version?.(responder) ?? null;
         const capable = ended ? true : intakeCapableVersion(version)
             && (deps.respondToolAvailable ? await deps.respondToolAvailable(responder) : true);
+        const run = await runOf(message.runId);
+        const ir = await irOf(run);
+        const clientMessageId = workflowRequestClientMessageId(message.workflowSessionId, message.runId, message.nodeExecutionId);
+        const prompt = workflowRequestPrompt({
+            ...message, stateId: executed.nodeId, deadlineAt: request.deadlineAt,
+            responseSchemas: responseSchemaClosure(ir, request.responseSchema), workflow: { name: ir.name, version: ir.version },
+        });
+        // A session refuses a message over its queue's item limit and never tells the Workflow; the request fails instead.
+        const tooLarge = workflowSessionMessageTooLarge(`The request of state ${executed.nodeId}`, prompt,
+            { clientMessageId, sender: workflowRuntimeSender("request") });
         const begun = await store.beginRequestDelivery(input.nodeExecutionId, {
             refused: refusals.refused,
             ended: ended ? refusals.at(endedRecipientResult(responder, status)) : null,
             // A session still on the previous version is told what to do instead (it moves to the new one after its next turn).
-            unsupported: capable ? null : refusals.at(runtimeError("unsupported_contract", unsupportedResponderMessage(responder, version),
-                { capability: "respond_tool", sessionId: responder })),
+            unsupported: !capable ? refusals.at(runtimeError("unsupported_contract", unsupportedResponderMessage(responder, version),
+                { capability: "respond_tool", sessionId: responder }))
+                : tooLarge ? refusals.at(runtimeError("invalid_input", tooLarge.message, { sessionId: responder, bytes: tooLarge.bytes, limit: tooLarge.limit }))
+                : null,
         });
         if (begun.kind !== "deliver") return { kind: begun.kind, outcome: begun.node.outcome };
-        const run = await runOf(message.runId);
-        const ir = await irOf(run);
-        const clientMessageId = workflowRequestClientMessageId(message.workflowSessionId, message.runId, message.nodeExecutionId);
-        await queue.enqueue(responder, {
-            prompt: workflowRequestPrompt({
-                ...message, stateId: executed.nodeId, deadlineAt: request.deadlineAt,
-                responseSchemas: responseSchemaClosure(ir, request.responseSchema), workflow: { name: ir.name, version: ir.version },
-            }),
-            sender: workflowRuntimeSender("request"), clientMessageId,
-        });
+        await queue.enqueue(responder, { prompt, sender: workflowRuntimeSender("request"), clientMessageId });
         const recorded = await store.recordRequestDelivery(input.nodeExecutionId, { stateId: executed.nodeId, clientMessageId }, receipt => ({
             sessionId: message.workflowSessionId,
             events: [{ eventType: "workflow.request_delivered", data: {
