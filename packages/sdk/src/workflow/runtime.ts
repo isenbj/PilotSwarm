@@ -2264,6 +2264,9 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         const plan: ControllerPlan = {
             name: ir.name, version: ir.version, initial: ir.initial,
             maxNodeExecutions: Math.max(1, ir.limits.maxNodeExecutions - (run.rerunUnwalked ?? 0)),
+            // limits.resetAt: where the count starts again; each later round has the whole limit (a rerun's unwalked
+            // visits count only before the first reset).
+            ...(ir.limits.resetAt !== undefined ? { reset: { at: [...ir.limits.resetAt], maxNodeExecutions: ir.limits.maxNodeExecutions } } : {}),
             wakeBackstopMs: deps.wakeBackstopMs ?? WORKFLOW_DEFAULT_WAKE_BACKSTOP_MS, catchAll: ir.catchAll, nodes,
             // A test run.
             ...(run.mode === "test" ? { test: true as const, ...(run.testAgentMode === "real" ? { realAgents: true as const } : {}) } : {}),

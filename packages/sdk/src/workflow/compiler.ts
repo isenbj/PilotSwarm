@@ -74,6 +74,8 @@ export const WORKFLOW_MAX_YAML_BYTES = 256 * 1024;
 export const WORKFLOW_MAX_NODES = 100;
 export const WORKFLOW_DEFAULT_MAX_NODE_EXECUTIONS = 1_000;
 export const WORKFLOW_MAX_NODE_EXECUTIONS = 10_000;
+/** The most wait states that limits.resetAt may name. */
+export const WORKFLOW_MAX_RESET_AT = 8;
 export const SCRIPT_DEFAULT_TIMEOUT_SECONDS = 300;
 export const SCRIPT_MAX_TIMEOUT_SECONDS = 3_600;
 export const TERMINAL_OUTCOMES = ["succeeded", "blocked", "failed", "cancelled"] as const;
@@ -518,8 +520,10 @@ export interface WorkflowIR extends WorkflowIRAnnotations {
     /**
      * maxNodeExecutions, and an optional run deadline: timeoutSeconds, counted from when the run begins,
      * with its policy onExceeded (expired: the run ends failed with timed_out). Both are absent without a deadline.
+     * resetAt (absent without it): outer-graph wait states where the run's visit count starts again, so maxNodeExecutions
+     * bounds each round of a loop that never ends instead of the whole run.
      */
-    limits: { maxNodeExecutions: number; timeoutSeconds?: number; onExceeded?: typeof WORKFLOW_RUN_ON_EXCEEDED[number] };
+    limits: { maxNodeExecutions: number; timeoutSeconds?: number; onExceeded?: typeof WORKFLOW_RUN_ON_EXCEEDED[number]; resetAt?: string[] };
     schemaDefs: Record<string, JsonValue>;
     /** The root contracts (an empty map when there are none). Its messaging states name them. */
     contracts: Record<string, WorkflowIRContract>;
@@ -2047,10 +2051,12 @@ export function compileWorkflow(yaml: string): WorkflowCompileResult {
     let maxNodeExecutions = WORKFLOW_DEFAULT_MAX_NODE_EXECUTIONS;
     // A run deadline: seconds from when the run begins, and what happens when it passes.
     let runDeadline: { timeoutSeconds: number; onExceeded: typeof WORKFLOW_RUN_ON_EXCEEDED[number] } | null = null;
+    // The wait states where the visit count starts again; checked against the compiled states below.
+    let resetAt: string[] | null = null;
     if (root.limits !== undefined) {
         if (!isJsonObject(root.limits)) diagnostics.error("WORKFLOW_FIELD_INVALID", "limits", "limits must be a mapping.");
         else {
-            checkKeys(root.limits, ["maxNodeExecutions", "timeoutSeconds", "onExceeded"], "limits", diagnostics);
+            checkKeys(root.limits, ["maxNodeExecutions", "timeoutSeconds", "onExceeded", "resetAt"], "limits", diagnostics);
             const value = root.limits.maxNodeExecutions;
             if (value !== undefined) {
                 if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > WORKFLOW_MAX_NODE_EXECUTIONS) {
@@ -2071,6 +2077,14 @@ export function compileWorkflow(yaml: string): WorkflowCompileResult {
                     diagnostics.error("WORKFLOW_FIELD_INVALID", "limits.onExceeded",
                         "onExceeded must be expired: when the deadline passes, the run's pending work is cancelled and the run ends failed with timed_out.");
                 } else runDeadline = { timeoutSeconds: timeout, onExceeded: "expired" };
+            }
+            const reset = root.limits.resetAt;
+            if (reset !== undefined) {
+                if (!Array.isArray(reset) || reset.length < 1 || reset.length > WORKFLOW_MAX_RESET_AT
+                    || !reset.every(item => typeof item === "string") || new Set(reset).size !== reset.length) {
+                    diagnostics.error("WORKFLOW_FIELD_INVALID", "limits.resetAt", `resetAt must be a list of 1 to ${WORKFLOW_MAX_RESET_AT} distinct wait state ids.`
+                        + " Each time the run enters one of them, its count of visits starts again, so maxNodeExecutions bounds one round of a loop.");
+                } else resetAt = reset as string[];
             }
         }
     }
@@ -2344,6 +2358,15 @@ export function compileWorkflow(yaml: string): WorkflowCompileResult {
             diagnostics.error("WORKFLOW_CATCH_ALL_INVALID", "catchAll", "catchAll must not be the initial state.");
         } else catchAll = root.catchAll;
     }
+    for (const [index, id] of (resetAt ?? []).entries()) {
+        const node = nodes[id];
+        if (node === undefined) {
+            diagnostics.error("WORKFLOW_FIELD_INVALID", `limits.resetAt[${index}]`, `resetAt names '${id}', which is not a state of this workflow.`);
+        } else if (node.type !== "wait" || bodyOf.has(id)) {
+            diagnostics.error("WORKFLOW_FIELD_INVALID", `limits.resetAt[${index}]`,
+                `resetAt names '${id}', which is not a wait state outside a parallel body. The count starts again only where the run holds no other work.`);
+        }
+    }
 
     if (!diagnostics.failed) {
         try { new WorkflowSchemaSet(schemas.defs).compileAll(); }
@@ -2396,7 +2419,7 @@ export function compileWorkflow(yaml: string): WorkflowCompileResult {
         inputsSchema,
         outputSchema: rootOutputSchema,
         catchAll,
-        limits: { maxNodeExecutions, ...(runDeadline !== null ? runDeadline : {}) },
+        limits: { maxNodeExecutions, ...(runDeadline !== null ? runDeadline : {}), ...(resetAt !== null ? { resetAt } : {}) },
         schemaDefs: schemas.defs,
         contracts,
         nodes,
@@ -3202,13 +3225,19 @@ export function parseWorkflowIr(value: JsonValue): WorkflowIR {
     need(catchAll === null || Object.hasOwn(nodes, catchAll), "stored IR catch-all state is missing");
     need(catchAll === null || !bodyMembers.has(catchAll), "stored IR catch-all state is a body state");
     need(!Object.hasOwn(value, "notes") || validNote(value.notes), "stored IR root notes are invalid");
+    const resetAt = value.limits.resetAt;
+    need(resetAt === undefined || (Array.isArray(resetAt) && resetAt.length >= 1 && resetAt.length <= WORKFLOW_MAX_RESET_AT
+        && new Set(resetAt).size === resetAt.length
+        && resetAt.every(id => typeof id === "string" && Object.hasOwn(nodes, id) && nodes[id].type === "wait" && !bodyMembers.has(id))),
+    "stored IR resetAt is invalid");
     return {
         irVersion: WORKFLOW_IR_VERSION, apiVersion: WORKFLOW_API_VERSION, name: value.name, version: value.version,
         description: value.description, initial: value.initial, initialInput: value.initialInput,
         ...(typeof value.notes === "string" ? { notes: value.notes } : {}),
         inputsSchema: value.inputsSchema, outputSchema: rootOutputSchema, catchAll,
         limits: { maxNodeExecutions: value.limits.maxNodeExecutions,
-            ...(typeof deadlineSeconds === "number" ? { timeoutSeconds: deadlineSeconds, onExceeded: "expired" as const } : {}) },
+            ...(typeof deadlineSeconds === "number" ? { timeoutSeconds: deadlineSeconds, onExceeded: "expired" as const } : {}),
+            ...(resetAt !== undefined ? { resetAt: [...resetAt as string[]] } : {}) },
         schemaDefs, contracts, nodes,
     };
 }

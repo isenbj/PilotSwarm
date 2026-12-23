@@ -93,6 +93,28 @@ SDK 2 those sessions get a runtime of their own, so a session with a token
 never runs on the sign-in. Unset changes nothing. See
 [configuration](docs/developer/reference/configuration.md).
 
+### A looping Workflow can run for as long as it is needed: `limits.resetAt`
+
+Every state visit of a run counts toward `limits.maxNodeExecutions` (at most
+10,000), so a monitor that loops for as long as its owner needs it failed with
+`limit_exceeded` in the end (four rounds a day of about 25 visits reach
+10,000 in about 100 days). A definition can now name its loop's wait states:
+
+```yaml
+limits: { maxNodeExecutions: 200, resetAt: [pause] }
+```
+
+Each time the run enters one of them, its count starts again from that wait,
+so the limit bounds one round instead of the whole run. Only `wait` states
+outside a parallel body may be named (1 to 8): there the run holds no other
+work. At that point the controller also drops the visit numbers of parallel
+branches that ended, so the state it carries across continue-as-new stays
+bounded. Without `resetAt` nothing changes: the IR, its hash, the plan and
+every recorded controller history are as before. No controller, orchestration
+or schema version changes; save with upgraded workers, since older compilers
+refuse the field. `maxVisits` still counts every visit of the run, and a
+rerun still needs a limit above all the visits it reuses.
+
 ## 0.8.26 — 2026-12-14
 
 **Upgrade: stop every worker, deploy, then start them. Do not roll the
