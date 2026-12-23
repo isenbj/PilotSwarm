@@ -1096,6 +1096,7 @@ limit:
 | A parallel branch's output, joined with the other branches | 256 KiB for the joined output | the parallel state, `invalid_output` |
 | A script that collects several children's results | 256 KiB for its output | the script, `invalid_output` |
 | A `send` or `request` message | 16 KiB | the state, `invalid_input` |
+| An agent step's input (in its prompt, with its schemas and task) | 60 KiB for the whole prompt | the agent step, `invalid_input` |
 | The run's output | 256 KiB | the run |
 
 For example, a `forEach` over two children whose outputs are 150 KiB each,
@@ -1107,6 +1108,14 @@ you need it. Saving a definition warns `WORKFLOW_ENDED_WHOLE_OUTPUT` when a
 child's whole output reaches a message, a joined branch output, or (two or
 more of them) the run's output with no mapping in between. The
 `workflow-limits` skill lists every size limit a run meets.
+
+**Keep an agent step's input under about 50 KB.** A state's input may be
+256 KiB, but an agent step gets it inside one message to its agent session,
+and a session takes at most 61,440 bytes in one message (the input with the
+step's schemas, task and the Workflow's own words, as JSON). A larger prompt
+fails the agent step at once with `invalid_input`, naming its size and the
+limit; nothing is sent. The same holds for a `send` or `request` whose message
+grows past it. Put large data in an artifact or a fact and pass its key.
 
 ### What a script may call
 

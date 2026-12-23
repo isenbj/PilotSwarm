@@ -8,6 +8,8 @@
  * parent as told (a documented limit; verification D-T6).
  */
 
+import { workflowSessionMessageTooLarge } from "./session-message-size.js";
+
 /** The duroxide client calls the delivery needs. */
 export interface WorkflowParentQueue {
     getStatus(instanceId: string): Promise<{ status: string }>;
@@ -29,6 +31,11 @@ export function workflowParentNotifier(client: WorkflowParentQueue) {
         const status = (await client.getStatus(instanceId)).status;
         if (status === "NotFound") return { delivered: false, notStarted: true };
         if (ENDED_PARENT_STATUSES.includes(status)) return { delivered: false };
+        // P3: the parent's session would refuse a message over its queue's item limit without telling anyone; the caller
+        // records the failure instead.
+        const tooLarge = workflowSessionMessageTooLarge("The workflow's message to its parent session", prompt,
+            { ...(clientMessageId ? { clientMessageId } : {}), sender });
+        if (tooLarge) throw new Error(tooLarge.message);
         await client.enqueueEvent(
             instanceId,
             "messages",

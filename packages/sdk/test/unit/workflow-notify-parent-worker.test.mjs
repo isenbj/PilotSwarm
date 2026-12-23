@@ -41,6 +41,14 @@ test("the parent delivery queues the prompt, sender and client message id for a 
     assert.deepEqual(fake.calls[1][3], { prompt: "ended", sender: { kind: "system", display: "w" } }, "no id: none is sent");
 });
 
+test("P3: a message larger than the parent's session takes in one message is not queued; the delivery fails in words", async () => {
+    const fake = client("Running");
+    const sender = { kind: "system", display: "workflow" };
+    await assert.rejects(workflowParentNotifier(fake)("parent-1", "x".repeat(70_000), sender, "id-1"),
+        /^Error: The workflow's message to its parent session is \d+ bytes, over the 61440-byte limit of one message to an agent session\./);
+    assert.deepEqual(fake.calls, [["getStatus", "session-parent-1"]]);
+});
+
 test("the worker delivers a run's end through it", () => {
     const worker = readFileSync(fileURLToPath(new URL("../../src/worker.ts", import.meta.url)), "utf8");
     assert.match(worker, /const notifyWorkflowParent = workflowParentNotifier\(workflowClient\);/);
