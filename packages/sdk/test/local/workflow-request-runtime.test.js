@@ -493,4 +493,21 @@ describe("workflow request runtime: the controller", () => {
             await h.stop();
         }
     });
+
+    it("fails a request invalid_input when its prompt is larger than a session takes in one message: nothing reaches the responder", { timeout: REQUEST_TIMEOUT }, async () => {
+        const h = await harness(getEnv());
+        try {
+            // 12,000 "<" fit the 16 KiB payload limit; escaped in the prompt and stored as JSON again they are about 84 KB.
+            const { parent, runId } = await requested(h, REQUEST_YAML().replace('input: { q: "ship?" }', `input: { q: "${"<".repeat(12_000)}" }`));
+            expect(await finished(h.store, runId)).toMatchObject({ status: "failed", terminalOutcome: "failed" });
+            const ask = (await h.store.listNodeExecutions(runId)).find(node => node.nodeId === "ask");
+            expect(ask).toMatchObject({ outcome: "invalid_input", resultKind: "runtime_error", winner: "delivery",
+                error: { code: "invalid_input", details: { sessionId: parent, limit: 61_440 } } });
+            expect(ask.error.details.bytes).toBeGreaterThan(80_000);
+            expect(ask.error.message).toMatch(/^The request of state ask is \d+ bytes, over the 61440-byte limit of one message to an agent session\./);
+            expect(await inbox(h, parent)).toEqual([]);
+        } finally {
+            await h.stop();
+        }
+    });
 });

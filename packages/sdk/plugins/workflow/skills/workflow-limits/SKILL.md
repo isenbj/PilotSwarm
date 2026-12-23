@@ -23,6 +23,7 @@ fact and pass its key.
 | `{ carry, result }` that a carry state passes on | 256 KiB | the receiving state fails `invalid_input` |
 | JSON nesting, anywhere | 64 levels | refused |
 | A `send` or `request` message (the state's input) | 16 KiB | the state fails `invalid_input` |
+| One message to an agent session (an agent state's prompt, `send`, `request`) | 60 KiB (61,440 bytes) | the state fails `invalid_input` at once. Keep agent input under about 35 KB; with `session: continue`, variables and the last result count |
 | `correlate` | 4 KiB | the state fails `invalid_input` |
 | A request's response or decline | 16 KiB | `RESPONSE_INVALID` |
 | Typed input (`send_workflow_input`); for a list receive, its `{ contract, from, payload }` too | 256 KiB | refused |

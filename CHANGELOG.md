@@ -78,6 +78,25 @@ that the sandbox offers are added. Stored Workflows do not change, and the steps
 Workflow get the tools from their next turn. A list that names only `read_powershell` still
 gives no shell.
 
+### A Workflow message too large for a session fails its step at once
+
+An agent session takes at most 61,440 bytes in one message. The session refused
+a larger one (`session.fifo_overflow`), and nothing told the Workflow. An agent
+step whose prompt (its input, schemas and task) was too large waited for its
+deadline. Now the Workflow measures every message before it queues it. An agent
+step, a `send` or a `request` whose message is too large fails with
+`invalid_input`, which names the size and the limit, and nothing is sent. A
+notice to the parent session that is too large is recorded as a failed notice.
+
+**What can change for you:** a `send` that was too large was marked as sent, and
+its message was lost. It now fails, so a Workflow with no failure route on that
+state fails where it finished before. An agent step or a `request` that you
+caught with a `timed_out` route now ends with `invalid_input`.
+
+Keep an agent step's input under about 35 KB, and pass large data by artifact or
+fact key. In a step with `session: continue`, the run's variables and the
+previous result count too (`workflow-limits`).
+
 ## 0.8.30 — 2026-12-31
 
 **Upgrade: stop every process of the old version, deploy, then start the new
