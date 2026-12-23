@@ -91,7 +91,7 @@ describe("session-proxy CMS prompt classification", () => {
         }));
     });
 
-    it("returns an unavailable exact package binding as a non-retryable turn error", async () => {
+    it("returns an unavailable exact package binding as a retryable turn error, so the orchestration retries it", async () => {
         const { runTurn } = makeHarness({
             getOrCreateError: new BoundAgentPackageUnavailableError("package-v1"),
         });
@@ -103,8 +103,25 @@ describe("session-proxy CMS prompt classification", () => {
 
         expect(result).toEqual(expect.objectContaining({
             type: "error",
-            retryable: false,
             message: expect.stringContaining("no longer available"),
+        }));
+        expect(result.retryable).toBeUndefined();
+    });
+
+    it("returns a binding that can never resolve as a non-retryable turn error", async () => {
+        const { runTurn } = makeHarness({
+            getOrCreateError: new BoundAgentPackageUnavailableError("deployment:analyst", "conflicting package binding", false),
+        });
+
+        const result = await runTurn(
+            { traceInfo: () => {}, isCancelled: () => false },
+            { sessionId: "conflicting-binding", prompt: "continue", config: {}, turnIndex: 0 },
+        );
+
+        expect(result).toEqual(expect.objectContaining({
+            type: "error",
+            retryable: false,
+            message: "conflicting package binding",
         }));
     });
 
