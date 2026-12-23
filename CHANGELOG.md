@@ -18,6 +18,25 @@ script. A session whose host has its own permission handler, and a session whose
 run in a sandbox, keep the runtime's behaviour. So do a relative path, every other tool
 and a call refused by a hook of the host.
 
+### A turn retries when its bound agent package is not installed yet
+
+Right after a worker starts, it may not have installed its agent packages yet. A
+session bound to one of them failed its turn at once, with no retry: "The bound agent
+package ... is no longer available to this session." A Workflow agent step whose
+session resumed in those seconds failed with it. Now:
+
+- The worker looks in the package registry once more before it refuses such a session,
+  instead of at the next poll. With `refreshIntervalMs: 0` it does not.
+- If the package is still missing, the turn takes the orchestration's generic bounded
+  retry (3 attempts, 15 then 30 seconds apart). Only then does the session fail, with
+  "Failed after 3 attempts: ..." as after any other retry. A package that is gone for good
+  therefore fails after about 45 seconds, not at once.
+- The error says "is not available to this session now".
+
+`BoundAgentPackageUnavailableError` has a `retryable` flag. A deployment agent bound
+together with a package id can never resolve, so that one still fails at once.
+The orchestration is unchanged.
+
 ## 0.8.30 — 2026-12-31
 
 **Upgrade: stop every process of the old version, deploy, then start the new

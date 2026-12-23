@@ -481,10 +481,20 @@ export class PackageToolBindingError extends Error {
     }
 }
 
+/**
+ * The agent package (or deployment agent) a session is bound to is not served by this worker now. Usually transient
+ * (`retryable`): a worker that just started, or whose host has not installed its packages again yet, serves it moments
+ * later, so the turn is retried a bounded number of times before the session fails. A binding that can never resolve
+ * (a deployment agent bound to a package id) is not retryable.
+ */
 export class BoundAgentPackageUnavailableError extends Error {
     readonly code = "BOUND_AGENT_PACKAGE_UNAVAILABLE";
 
-    constructor(readonly packageId: string, message = `The bound agent package "${packageId}" is no longer available to this session.`) {
+    constructor(
+        readonly packageId: string,
+        message = `The bound agent package "${packageId}" is not available to this session now.`,
+        readonly retryable = true,
+    ) {
         super(message);
         this.name = "BoundAgentPackageUnavailableError";
     }
@@ -566,6 +576,8 @@ export interface WorkerDefaults {
      * be served.
      */
     ensurePinnedAgentPackageRevision?: (packageId: string) => Promise<boolean>;
+    /** Look in the package registry once, before a session whose bound package this worker does not hold is refused. */
+    refreshMissingAgentPackage?: () => Promise<void>;
     getCapabilitySources?: () => CapabilitySource[];
     getWorkflowCapabilitySnapshot?: (binding: WorkflowToolBinding, labels?: WorkflowToolLabels, load?: boolean,
         checked?: WorkflowCapabilitySnapshot) => Promise<WorkflowCapabilitySnapshot>;
@@ -660,6 +672,12 @@ export interface WorkerDefaults {
     copilotRuntimeOomScoreAdj?: number;
 }
 
+/** Whether this worker holds the package's copy of the agent, whoever owns it. */
+function holdsAgentPackage(workerDefaults: WorkerDefaults, agentName: string | undefined, packageId: string): boolean {
+    const entry = agentName ? workerDefaults.agentPromptLookup?.[agentName] : undefined;
+    return entry !== undefined && (entry.packageId === packageId || entry.copies?.some(copy => copy.packageId === packageId) === true);
+}
+
 /** Resolve every part of a bound agent using the same authorized package copy. */
 function resolveBoundAgentCopy(
     workerDefaults: WorkerDefaults,
@@ -675,7 +693,8 @@ function resolveBoundAgentCopy(
         if (config.boundAgentPackageId || !deployment) {
             throw new BoundAgentPackageUnavailableError(
                 `deployment:${config.boundAgentName ?? ""}`,
-                `The bound deployment agent "${config.boundAgentName ?? ""}" is no longer available or has a conflicting package binding.`,
+                `The bound deployment agent "${config.boundAgentName ?? ""}" ${config.boundAgentPackageId ? "has a conflicting package binding" : "is not available now"}.`,
+                !config.boundAgentPackageId,
             );
         }
         return deployment;
@@ -4682,6 +4701,9 @@ export class SessionManager {
         // binding unresolved, and the session fails as any unavailable bound package does.
         if (isPinnedAgentPackageId(serializableConfig.boundAgentPackageId)) {
             await this.workerDefaults.ensurePinnedAgentPackageRevision?.(serializableConfig.boundAgentPackageId!);
+        } else if (serializableConfig.boundAgentPackageId && serializableConfig.boundAgentSource !== "deployment"
+            && !holdsAgentPackage(this.workerDefaults, serializableConfig.boundAgentName, serializableConfig.boundAgentPackageId)) {
+            await this.workerDefaults.refreshMissingAgentPackage?.();
         }
         const turnIndex = options?.turnIndex;
         const trace = options?.trace;

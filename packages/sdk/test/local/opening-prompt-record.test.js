@@ -16,6 +16,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { makeRunTurnHarness } from "../helpers/run-turn-activity-harness.mjs";
 import * as sessionProxy from "../../src/session-proxy.ts";
+import { BoundAgentPackageUnavailableError } from "../../src/session-manager.ts";
 import { CARRIED_STEERS_WAKE_PROMPT } from "../../src/turn-control-contract.ts";
 import { appendSystemContextBlock } from "../../src/prompt-system-context.ts";
 
@@ -112,6 +113,7 @@ function transcriptCatalog(seed = []) {
     let turnHigh = -1;
     const reads = [];
     const extras = {
+        getSession: vi.fn(async (sessionId) => ({ sessionId, owner: null, turnHigh })),
         setActiveTurnIndex: vi.fn(async () => {}),
         recordEvents: vi.fn(async (sessionId, recorded) => { for (const event of recorded) push(event, sessionId); }),
         turnStart: vi.fn(async (sessionId, turn, records) => {
@@ -154,9 +156,9 @@ const WORKER_LOSSY_REPLAY = {
     },
 };
 
-/** One runTurnV4 attempt against a transcript catalog. */
-async function attempt(cms, input) {
-    const h = makeRunTurnHarness({ catalogExtras: cms.extras });
+/** One runTurnV4 attempt against a transcript catalog. `managerExtras` replaces calls of the session manager. */
+async function attempt(cms, input, managerExtras) {
+    const h = makeRunTurnHarness({ catalogExtras: cms.extras, managerExtras });
     return h.runTurn("child-1", input, "runTurnV4");
 }
 
@@ -202,6 +204,25 @@ describe("issue 513: every later attempt of the opening prompt leaves it recorde
         await attempt(cms, retryOf(1, 1, true));
         await attempt(cms, retryOf(2, 2, true));
         expect(cms.userMessages()).toEqual([MARKED]);
+    });
+
+    it("a bound agent package that is missing between two attempts leaves it recorded once", async () => {
+        const missing = { getOrCreate: vi.fn(async () => { throw new BoundAgentPackageUnavailableError("package-v1"); }) };
+        // The first attempt started its turn, then its worker was lost. The next worker does not hold the package yet: its
+        // attempt has the same turn index and returns an error, which says that the record exists.
+        const started = transcriptCatalog();
+        await attempt(started, FIRST);
+        const refused = await attempt(started, retryOf(0), missing);
+        expect(refused).toMatchObject({ type: "error", promptRecorded: true });
+        expect(refused.retryable).toBeUndefined();
+        expect((await attempt(started, retryOf(1, 1, refused.promptRecorded))).type).toBe("completed");
+        expect(started.userMessages()).toEqual([MARKED]);
+        // The package is missing from the first attempt on: the attempt that finds it records the prompt.
+        const never = transcriptCatalog();
+        const first = await attempt(never, FIRST, missing);
+        expect(first.promptRecorded).toBeUndefined();
+        await attempt(never, retryOf(1, 1, first.promptRecorded));
+        expect(never.userMessages()).toEqual([MARKED]);
     });
 
     it("the fresh attempt after a lossy handoff records nothing more when an attempt returned", async () => {

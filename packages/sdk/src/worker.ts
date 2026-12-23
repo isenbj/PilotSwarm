@@ -812,6 +812,7 @@ export class PilotSwarmWorker {
                 agentPromptLookup: this._agentPromptLookup,
                 // Workflow package pins (R18): an exact earlier package revision, installed on demand.
                 ensurePinnedAgentPackageRevision: (packageId: string) => this.ensurePinnedAgentPackageRevision(packageId),
+                refreshMissingAgentPackage: () => this._refreshMissingAgentPackage(),
                 frameworkBaseDescriptor: this._frameworkBaseDescriptor ?? undefined,
                 appDefaultDescriptor: this._appDefaultDescriptor ?? undefined,
                 skillDirectories: this._loadedSkillDirs,
@@ -2685,11 +2686,26 @@ export class PilotSwarmWorker {
             });
         }
         // One refresh at a time: wait out one in flight (bounded), then reload with the revision.
+        await this._agentPackagesRefreshSettled();
+        await this.refreshAgentPackages({ force: true });
+        return this._pinnedRevisionLoaded(pinnedPackageId);
+    }
+
+    private async _agentPackagesRefreshSettled(): Promise<void> {
         for (let waited = 0; this._agentPackagesRefreshing && waited < 60_000; waited += 25) {
             await new Promise((resolve) => setTimeout(resolve, 25));
         }
-        await this.refreshAgentPackages({ force: true });
-        return this._pinnedRevisionLoaded(pinnedPackageId);
+    }
+
+    /**
+     * A session's bound package is not on this worker: look in the registry now, not at the next poll. It waits out a
+     * refresh in flight (bounded), which may be the one that installs the package. The refresh loads nothing when the
+     * registry has not changed. With polling off, only a manual refreshAgentPackages() loads packages.
+     */
+    private async _refreshMissingAgentPackage(): Promise<void> {
+        if (this._agentPackagesRefreshMs <= 0) return;
+        await this._agentPackagesRefreshSettled();
+        await this.refreshAgentPackages();
     }
 
     private async getWorkflowCapabilitySnapshot(binding: WorkflowToolBinding, labels?: WorkflowToolLabels, load = true,

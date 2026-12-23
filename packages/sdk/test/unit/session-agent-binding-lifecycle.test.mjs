@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { SessionManager, agentOwnerKey, packageAgentKey } from "../../dist/session-manager.js";
 import { resolveTopLevelAgentConfig } from "../../dist/orchestration/runtime.js";
 import { PilotSwarmClient } from "../../dist/client.js";
+import { PilotSwarmWorker } from "../../dist/worker.js";
 
 const ALICE = { provider: "test", subject: "alice" };
 const BOB = { provider: "test", subject: "bob" };
@@ -195,6 +196,40 @@ test("removing then re-enabling the bound package cannot reuse a stale handler o
     const next = await h.manager.getOrCreate("child", named, { turnIndex: 2 });
     assert.equal(await handler(next, "catalog")(), "re-enabled-handler");
     assert.match(await prompt(h.calls.at(-1).config), /SHARED INSTRUCTIONS/);
+});
+
+test("a missing bound package is looked for in the registry once, before the session is refused", async t => {
+    const h = fixture(t);
+    let looks = 0;
+    h.publish({ shared: null, sharedTools: [] });
+    h.defaults.refreshMissingAgentPackage = async () => { looks++; };
+    await assert.rejects(h.manager.getOrCreate("child", named, { turnIndex: 0 }), {
+        code: "BOUND_AGENT_PACKAGE_UNAVAILABLE", retryable: true,
+        message: 'The bound agent package "shared-package" is not available to this session now.',
+    });
+    assert.equal(looks, 1);
+
+    h.defaults.refreshMissingAgentPackage = async () => { looks++; h.publish(); };
+    const session = await h.manager.getOrCreate("child", named, { turnIndex: 0 });
+    assert.equal(await handler(session, "catalog")(), "shared-handler");
+    assert.equal(looks, 2, "the look installed it, so the same turn runs");
+    await h.manager.getOrCreate("child", named, { turnIndex: 1 });
+    await h.manager.getOrCreate("unbound", {}, { turnIndex: 0 });
+    assert.equal(looks, 2, "a package this worker holds needs no look");
+});
+
+test("the worker's look for a missing package waits out a refresh in flight and is off with polling off", async () => {
+    const worker = Object.create(PilotSwarmWorker.prototype);
+    const refreshes = [];
+    worker.refreshAgentPackages = async options => { refreshes.push({ options, inFlight: worker._agentPackagesRefreshing }); };
+    worker._agentPackagesRefreshMs = 20_000;
+    worker._agentPackagesRefreshing = true;
+    setTimeout(() => { worker._agentPackagesRefreshing = false; }, 60);
+    await worker._refreshMissingAgentPackage();
+    assert.deepEqual(refreshes, [{ options: undefined, inFlight: false }], "not forced: an unchanged registry loads nothing");
+    worker._agentPackagesRefreshMs = 0;
+    await worker._refreshMissingAgentPackage();
+    assert.equal(refreshes.length, 1);
 });
 
 test("named definition with no additional tools removes stale declared tools and keeps worker defaults", async t => {
@@ -404,7 +439,9 @@ test("removing a deployment definition fails closed instead of adopting a privat
     h.publish();
     await assert.rejects(h.manager.getOrCreate("child", deploymentBinding, { turnIndex: 1 }), error => {
         assert.equal(error.code, "BOUND_AGENT_PACKAGE_UNAVAILABLE");
-        assert.match(error.message, /bound deployment agent "analyst"/);
+        assert.match(error.message, /bound deployment agent "analyst" is not available now/);
+        // It may come back (as it does below), so the turn is retried a bounded number of times before the session fails.
+        assert.equal(error.retryable, true);
         return true;
     });
     assert.equal(h.manager.get("child"), null);
@@ -418,7 +455,10 @@ test("deployment pin cannot borrow a package tool or coexist with a package pin"
     addDeployment(h);
     await assert.rejects(h.manager.getOrCreate("conflict", {
         ...deploymentBinding, boundAgentPackageId: "private-package",
-    }, { turnIndex: 0 }), { code: "BOUND_AGENT_PACKAGE_UNAVAILABLE" });
+    }, { turnIndex: 0 }), {
+        code: "BOUND_AGENT_PACKAGE_UNAVAILABLE", retryable: false,
+        message: 'The bound deployment agent "analyst" has a conflicting package binding.',
+    });
     h.defaults.agentPromptLookup.analyst.copies = [{ ...deploymentCopy, toolNames: ["catalog"] }];
     await assert.rejects(h.manager.getOrCreate("borrow", deploymentBinding, { turnIndex: 0 }), { code: "PACKAGE_TOOL_REQUIRES_BOUND_AGENT" });
     assert.equal(h.calls.length, 0);
