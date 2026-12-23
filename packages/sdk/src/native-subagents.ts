@@ -1,4 +1,5 @@
 import type { NativeTaskAccess } from "./native-task-policy.js";
+import { withShellCompanionTools } from "./workflow/tool-policy.js";
 import type { CopilotSession, CustomAgentConfig, SessionHooks, Tool } from "@github/copilot-sdk";
 
 /** "off" remains in the type for per-session state (system sessions, a session without native access). */
@@ -133,13 +134,14 @@ agent's policy for whether the user must explicitly request durable delegation.`
 
 /**
  * Stage 2 review S2RT-F1: the tools a native worker may use in the subtree of a Workflow agent state that limits its tools
- * (FU-17): the state's list, as the agent sees each name (an MCP tool also as `server/tool` or `server-tool`), never the
- * state session's own complete_workflow_node. null when no state limits it.
+ * (FU-17): the state's list, as the agent sees each name (an MCP tool also as `server/tool` or `server-tool`), with the
+ * companion tools of a listed shell tool (N6: withShellCompanionTools), never the state session's own
+ * complete_workflow_node. null when no state limits it.
  */
 export class NativeWorkflowToolLimit {
     private readonly names: Set<string>;
     constructor(limit: readonly string[]) {
-        this.names = new Set(limit.filter(name => name !== "complete_workflow_node"));
+        this.names = new Set(withShellCompanionTools(limit).filter(name => name !== "complete_workflow_node"));
     }
     /**
      * Whether a worker may use `tool`: a CLI or PilotSwarm tool by its exact name, an MCP tool as `server/tool` (its

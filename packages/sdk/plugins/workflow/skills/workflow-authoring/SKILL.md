@@ -161,7 +161,8 @@ An agent state runs one task and waits for its typed result.
   fields it uses, give `inputSchema` real `properties`, and say whether it
   may fetch more data (it is told not to fetch its input again).
 - `tools: none` or a list limits the agent and its sub-agents to those
-  tools (plus `complete_workflow_node`).
+  tools (plus `complete_workflow_node`); a listed shell tool also brings its
+  read/stop/list tools.
 - Put indispensable tools in `requiredTools`; a lost package drops only its own pinned tools.
 - Keep it small: few states and a straight common path (scripts do work, not decisions). Bound every loop. Use `grant` to add held tools; `tools` only limits. Named: `none`, inline: `all`.
 - An agent session that ends a turn with its state open and nothing

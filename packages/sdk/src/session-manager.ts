@@ -56,7 +56,7 @@ import { createToolFactsAccessor } from "./tool-facts-accessor.js";
 import { createScriptSessionTools } from "./workflow/session-tools.js";
 import { createCanvasOperations } from "./canvas-operations.js";
 import { canonicalJson } from "./workflow/json.js";
-import { WORKFLOW_TOOL_POLICY, WorkflowToolAuthorityError, captureWorkflowTools, isWorkflowCanvasTool, isWorkflowControlTool, readWorkflowToolBinding, workflowAgentStepBinding, workflowParentContextUnavailable, workflowToolPermission, workflowToolAliases, workflowToolGrant, workflowToolGrantHashMatches,
+import { WORKFLOW_TOOL_POLICY, WorkflowToolAuthorityError, captureWorkflowTools, isWorkflowCanvasTool, isWorkflowControlTool, readWorkflowToolBinding, workflowAgentStepBinding, workflowParentContextUnavailable, workflowToolPermission, workflowToolAliases, workflowToolGrant, workflowToolGrantHashMatches, withShellCompanionTools,
     type WorkflowToolBinding, type WorkflowToolGrant, type WorkflowAgentToolContext } from "./workflow/tool-policy.js";
 import { captureWorkflowAgentStepBinding, workflowAgentGrantedToolNames, workflowAgentSelections, workflowAgentToolOffer, type WorkflowAgentToolOffer } from "./workflow/agent-tools.js";
 import { CapabilityGrantError, isCapabilityToolGrant, isToolCeiling } from "./tool-grant.js";
@@ -682,11 +682,13 @@ export interface WorkspaceFingerprintPart {
  */
 /**
  * FU-17: the only tools a session in the subtree of an agent state that limits its tools is offered (the Copilot session's
- * availableTools): the state's list, and for the state's own session complete_workflow_node; null when no state limits it.
+ * availableTools): the state's list with the companion tools of a listed shell tool (N6: withShellCompanionTools), and for
+ * the state's own session complete_workflow_node; null when no state limits it.
  */
 export function workflowAgentToolAllowlist(config: { workflowToolLimit?: string[]; workflowAgentChild?: boolean }): string[] | null {
     if (!Array.isArray(config.workflowToolLimit)) return null;
-    return [...new Set([...config.workflowToolLimit, ...(config.workflowAgentChild === true ? [WORKFLOW_AGENT_COMPLETION_TOOL] : [])])].sort();
+    return [...new Set([...withShellCompanionTools(config.workflowToolLimit),
+        ...(config.workflowAgentChild === true ? [WORKFLOW_AGENT_COMPLETION_TOOL] : [])])].sort();
 }
 
 /**

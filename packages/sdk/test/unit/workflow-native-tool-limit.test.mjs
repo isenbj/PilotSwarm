@@ -32,6 +32,15 @@ test("the native workers' declarations are cut to the limit; without one they ar
     assert.equal(limit.allows("complete_workflow_node"), false, "a worker never finishes the state");
 });
 
+test("N6: a listed shell tool also allows its read, stop and list tools to the native workers", () => {
+    const limit = nativeWorkflowToolLimit(["view", "powershell"]);
+    for (const tool of ["powershell", "read_powershell", "stop_powershell", "list_powershell"]) assert.equal(limit.allows(tool), true, tool);
+    for (const tool of ["bash", "read_bash", "stop_bash"]) assert.equal(limit.allows(tool), false, tool);
+    for (const agent of nativeSubagentDefinitions("model-1", undefined, limit)) {
+        assert.deepEqual(agent.tools, ["view", "powershell", "read_powershell", "stop_powershell"], agent.name);
+    }
+});
+
 test("S2RT-F1: task is allowed to the state's session; its worker's bash and a disallowed MCP tool are refused; an allowed read goes on", async () => {
     const hooks = nativeSubagentHooks("model-1", undefined, () => true, undefined, undefined, nativeWorkflowToolLimit(LIMIT));
     const pre = (sessionId, toolName, toolArgs = {}) => hooks.onPreToolUse({ sessionId, toolName, toolArgs }, { sessionId: PARENT });
