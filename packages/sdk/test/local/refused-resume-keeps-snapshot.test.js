@@ -426,7 +426,7 @@ describe("issue 520: a refused resume with a stored snapshot fails the attempt a
         expect((await stored(w)).version).toBe(1);
     });
 
-    it("a second open that fails with a bound agent package unavailable error keeps its type: the turn is not retried", async () => {
+    it("a second open that fails with a bound agent package unavailable error keeps its type: the turn is retried by the orchestration", async () => {
         const { w, manager } = await savedSession();
         const run = activity(w, {
             open: async (options, h) => {
@@ -443,7 +443,7 @@ describe("issue 520: a refused resume with a stored snapshot fails the attempt a
         const result = await run.runTurn2();
 
         expect(result.type).toBe("error");
-        expect(result.retryable).toBe(false);
+        expect(result.retryable).toBeUndefined();
         expect(result.message).toContain("package disabled");
         expect(run.opens).toEqual([1, 1]);
         expect((await stored(w)).version).toBe(1);
