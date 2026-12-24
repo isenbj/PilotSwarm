@@ -225,6 +225,25 @@ export function isWorkflowControlTool(name: string): boolean {
         || /^(?:session[._])?(?:factory|schedule)[._]/.test(leaf);
 }
 
+/**
+ * The tools that come with a shell tool. A shell command still running after its wait goes to the background, and the
+ * CLI tells the model to read, stop or list it with these. Without them a state that lists only `powershell` waits in an
+ * open turn until the turn cap. They act only on shells the session itself started, so they grant nothing new.
+ */
+export const WORKFLOW_SHELL_COMPANION_TOOLS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+    powershell: Object.freeze(["read_powershell", "stop_powershell", "list_powershell"]),
+    bash: Object.freeze(["read_bash", "stop_bash", "list_bash"]),
+});
+
+/** `names` with the companion tools of every shell tool it names, each name once, in their first order. */
+export function withShellCompanionTools(names: readonly string[]): string[] {
+    const out = new Set(names);
+    for (const name of names) {
+        if (Object.hasOwn(WORKFLOW_SHELL_COMPANION_TOOLS, name)) for (const companion of WORKFLOW_SHELL_COMPANION_TOOLS[name]) out.add(companion);
+    }
+    return [...out];
+}
+
 /** The seven canvas tools. Agent steps get them as system tools, so agent-step grants never carry them. */
 export const WORKFLOW_CANVAS_TOOLS: readonly string[] = Object.freeze([
     "draw_canvas", "update_canvas", "show_canvas", "read_canvas", "canvas_kv", "publish_canvas_app", "find_canvas_app",
