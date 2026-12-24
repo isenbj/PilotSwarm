@@ -545,6 +545,20 @@ interface PackageDirProvenance {
     pinnedOf?: string;
 }
 
+/** Longest wait between two installs of a package that keeps failing with a short-lived filesystem error. */
+const AGENT_PACKAGE_RETRY_MAX_MS = 5 * 60_000;
+
+/**
+ * How long after the start of failed install round `rounds` the next one may start: none after the first (the next poll
+ * installs again), then twice the poll interval, doubling up to the maximum. Each round installs every package's tools
+ * again, so a fault that stays must not repeat it at every poll. The wait is half a poll shorter than that, so a poll
+ * that comes a moment early is not skipped. With polling off, only the host's own refreshes install, and none waits.
+ */
+function agentPackageRetryDelayMs(rounds: number, refreshMs: number): number {
+    if (rounds <= 1 || refreshMs <= 0) return 0;
+    return Math.min(refreshMs * 2 ** (rounds - 1), AGENT_PACKAGE_RETRY_MAX_MS) - refreshMs / 2;
+}
+
 export class PilotSwarmWorker {
     private config: Omit<PilotSwarmWorkerOptions, "copilotRuntimeOomScoreAdj"> & { waitThreshold: number; copilotRuntimeOomScoreAdj?: number };
     private sessionManager: SessionManager;
@@ -697,6 +711,14 @@ export class PilotSwarmWorker {
     private _agentPackagesCacheDir: string | null = null;
     private _agentPackagesRefreshMs = 20_000;
     private _agentPackagesEpoch = -1;
+    /**
+     * Install rounds in a row that left a package failed with a short-lived
+     * filesystem error (InstalledAgentPackage.retryable). While it is above 0,
+     * a poll from `_agentPackagesRetryAt` on installs again even when the
+     * registry epoch has not moved.
+     */
+    private _agentPackagesFailedRounds = 0;
+    private _agentPackagesRetryAt = 0;
     private _agentPackagesTimer: ReturnType<typeof setInterval> | null = null;
     private _agentPackagesRefreshing = false;
     /** Tools contributed by installed packages, merged under static tools. */
@@ -2416,7 +2438,9 @@ export class PilotSwarmWorker {
      * live catalog. Startup calls this once before the runtime exists; the
      * epoch poll calls it forever after. Never throws: a registry outage or
      * a broken package degrades to "packages unchanged/quarantined", never
-     * to a dead worker.
+     * to a dead worker. A package quarantined by a short-lived filesystem
+     * error is installed again on the next poll, without an epoch change, and
+     * then after a wait that doubles (agentPackageRetryDelayMs).
      *
      * SessionManager adopts one package snapshot per turn. Handler-only changes
      * re-register in place; changed prompts, declarations or MCP grants recreate
@@ -2465,8 +2489,10 @@ export class PilotSwarmWorker {
         if (this._agentPackagesRefreshing) return;
         this._agentPackagesRefreshing = true;
         try {
+            const startedAt = Date.now();
             const currentEpoch = await this._catalog.agentRegistryEpoch();
-            if (!opts.force && currentEpoch === this._agentPackagesEpoch) {
+            const retryDue = this._agentPackagesFailedRounds > 0 && startedAt >= this._agentPackagesRetryAt;
+            if (!opts.force && currentEpoch === this._agentPackagesEpoch && !retryDue) {
                 return;
             }
 
@@ -2607,6 +2633,15 @@ export class PilotSwarmWorker {
             this._agentPackageToolsByPackage = packageToolsByPackage;
             this._pushMergedToolRegistry();
 
+            // An epoch is not converged while a package waits out a
+            // short-lived filesystem error; a deterministic failure waits for
+            // the registry to change, as before. A changed registry and a
+            // forced refresh start the count again.
+            const retryPending = [...result.packages, ...pinnedRevisions]
+                .some((p) => p.status === "error" && p.retryable === true);
+            this._agentPackagesFailedRounds = !retryPending ? 0
+                : opts.force || result.epoch !== this._agentPackagesEpoch ? 1 : this._agentPackagesFailedRounds + 1;
+            this._agentPackagesRetryAt = startedAt + agentPackageRetryDelayMs(this._agentPackagesFailedRounds, this._agentPackagesRefreshMs);
             this._agentPackagesEpoch = result.epoch;
             // Heartbeat state keys by name for the common case, but two
             // packages CAN share a name (scope shadowing). Collapsing those

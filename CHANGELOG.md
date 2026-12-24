@@ -44,6 +44,25 @@ Call 101 failed with "Workflow tool call limit exceeded." Now the step can make 
 and call 501 is the first that is refused. A Workflow test run stays at 100 tool calls for
 one visit of a script step.
 
+### An agent package installs again after a short-lived filesystem error
+
+On Windows, antivirus or the search indexer can hold a newly unpacked file for a moment.
+The move of the package into the worker's package folder then failed, and the package
+stayed quarantined until the registry changed or the worker restarted. Every session
+bound to it failed. Now:
+
+- The worker tries the move again for about half a second.
+- If the install still fails with `EACCES`, `EBUSY`, `ENOTEMPTY` or `EPERM`, the worker
+  installs again on its next poll (20 seconds by default). While the error stays, the wait
+  then doubles, up to 5 minutes. A changed registry starts it again. With
+  `refreshIntervalMs: 0`, only the host's own refreshes install again.
+- `InstalledAgentPackage` has an optional `retryable` flag for such a package.
+- The worker deletes temporary folders (`.tmp-*`) that an install left in its package
+  folder: its own on a later install, and any other one after an hour.
+
+A wrong checksum, a damaged archive, an artifact store that does not answer and a module
+that does not load still wait for the registry to change.
+
 ## 0.8.30 — 2026-12-31
 
 **Upgrade: stop every process of the old version, deploy, then start the new

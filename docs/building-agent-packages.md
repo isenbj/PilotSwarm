@@ -551,6 +551,9 @@ running sessions are never affected by scope changes.
 - A broken package (bad import, runtime throw at load) is **quarantined
   alone**: its capabilities become unavailable, the error lands in the fleet view, and
   every other package keeps working.
+- A package whose files were busy for a moment during the install (antivirus or an
+  indexer on Windows) is quarantined too, but the worker installs it again on its
+  next polls. It needs no new version and no restart.
 - Users discover and load the package's visible capabilities from generic or
   named sessions. For a zero-agent package, this is the normal entry point;
   there is no named agent to add to the agent picker.
