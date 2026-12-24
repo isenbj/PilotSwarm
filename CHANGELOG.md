@@ -6,6 +6,19 @@
 the earlier `cms_provider_delete` signature callable; keep it in place on
 rollback.
 
+### The create tool makes a missing parent folder
+
+The Copilot runtime bundled with the SDK refuses a `create` call whose folder
+does not exist ("Parent directory ... does not exist. You need to create it
+before creating the file."), while the newer Copilot CLI runtime creates the
+folder. A model that wrote files into a new folder made it with a shell command
+and sent every file again. A pre-tool hook now makes the missing parent folder
+of a `create` call with an absolute path first, so parallel calls into one new
+folder all succeed. It applies where the session's permission handler approves
+every write (PilotSwarm's default handler and Workflow tool sessions); a session
+with its own handler keeps the runtime's behaviour. A call an earlier hook
+denies, a relative path and every other tool are unchanged.
+
 ### Deleting a provider moves its sessions to their default model
 
 Deleting a provider used to leave every session that named it waiting on a

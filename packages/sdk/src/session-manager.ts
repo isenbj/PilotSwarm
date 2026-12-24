@@ -777,6 +777,37 @@ export function withSkillNameArgument(hooks: SessionConfig["hooks"]): SessionCon
     };
 }
 
+/**
+ * The CLI's built-in `create` tool in the bundled Copilot runtime (1.0.34) refuses a file whose folder does not exist
+ * ("Parent directory ... does not exist. You need to create it before creating the file."); the newer Copilot CLI runtime
+ * creates the folder. A model that writes into a new folder then makes the folder with a shell command and sends every
+ * file again. The pre-tool hook runs before the tool, so a `create` call with an absolute path gets its missing parent
+ * folder made first. Only where `enabled`: the session's permission handler approves every write, so a refused write never
+ * leaves an empty folder. A call an earlier hook denies, a relative path, any other tool, and a folder that already exists
+ * are unchanged; a failed mkdir is ignored, and the tool reports its own error. Once the bundled runtime creates missing
+ * folders itself, this changes nothing.
+ */
+export function withCreateParentFolders(hooks: SessionConfig["hooks"], enabled: boolean): SessionConfig["hooks"] {
+    if (!enabled) return hooks;
+    return {
+        ...hooks,
+        onPreToolUse: async (input: any, invocation: any) => {
+            const result = await hooks?.onPreToolUse?.(input, invocation);
+            if (input?.toolName !== "create" || (result as any)?.permissionDecision === "deny") return result;
+            const args = (result as any)?.modifiedArgs ?? input?.toolArgs;
+            const target = args && typeof args === "object" && !Array.isArray(args) ? (args as Record<string, unknown>).path : undefined;
+            if (typeof target !== "string" || !path.isAbsolute(target)) return result;
+            const folder = path.dirname(target);
+            try {
+                if (!fs.existsSync(folder)) await fs.promises.mkdir(folder, { recursive: true });
+            } catch {
+                // The tool reports the missing folder itself.
+            }
+            return result;
+        },
+    };
+}
+
 export function bindingFingerprintDigest(input: Record<string, unknown>): string {
     return createHash("sha256").update(JSON.stringify(input)).digest("hex");
 }
@@ -4323,7 +4354,9 @@ export class SessionManager {
         });
         const effectiveWorkingDirectory = workspaceAttach?.path ?? config.workingDirectory
             ?? (config.workspaceCleared ? process.cwd() : undefined);
-        const baseComposedHooks = withSkillNameArgument(withWorkflowVisitDeny(withWorkspaceChangeDeny(
+        const approvesEveryWrite = Boolean(options?.workflowTools) || (config as any).onPermissionRequest === undefined
+            || (config as any).onPermissionRequest === approvePermissionForSession;
+        const baseComposedHooks = withCreateParentFolders(withSkillNameArgument(withWorkflowVisitDeny(withWorkspaceChangeDeny(
             nativeEnabled ? nativeSubagentHooks(effectiveSdkModel, config.hooks,
                 () => this.sessions.get(sessionId)?.canAdmitNativeTask() ?? false, nativeTaskAccess, repoAgentAccess, nativeLimit,
                 sdkVersion === "v2" ? sdkModelName : undefined) : config.hooks,
@@ -4331,7 +4364,8 @@ export class SessionManager {
                 state: () => this.sessions.get(sessionId)?.workspaceChangeState() ?? "none",
                 noteRequested: () => this.sessions.get(sessionId)?.noteWorkspaceChangeRequested(),
             } : null,
-        ), config.workflowAgentChild === true ? () => this.sessions.get(sessionId)?.workflowVisitIsDecided() === true : null));
+        ), config.workflowAgentChild === true ? () => this.sessions.get(sessionId)?.workflowVisitIsDecided() === true : null)),
+            approvesEveryWrite);
         const effectivePermissionHandler = (() => {
             const handler = (config as any).onPermissionRequest ?? approvePermissionForSession;
             const base = config.workflowInsideWorkflow === true ? workflowDefinitionMcpPermission(handler) : handler;
