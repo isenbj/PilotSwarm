@@ -284,6 +284,7 @@ explicit grant lists refuse: no owner. `grant: none` and `tools` work.
 Deprecated `tool_names` keeps its 0.8.11 meaning and adds no grant. Never
 combine `tool_names` with `grant` or `tools`: the call refuses before spawn.
 The inherited ceiling limits `tool_names` too.
+In any ceiling, a listed shell brings its read/stop/list tools.
 
 Start/read include `delegated` (`workflow.tools_delegated`, `workflow.agent_tool_called`).
 

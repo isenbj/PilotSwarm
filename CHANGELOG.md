@@ -63,6 +63,21 @@ bound to it failed. Now:
 A wrong checksum, a damaged archive, an artifact store that does not answer and a module
 that does not load still wait for the registry to change.
 
+### A listed shell tool brings its read, stop and list tools
+
+A `tools:` list is no longer exact for a shell tool. `powershell` now also gives
+`read_powershell`, `stop_powershell` and `list_powershell`, and `bash` also gives
+`read_bash`, `stop_bash` and `list_bash`. Before, a Workflow agent step that listed only the
+shell could start a slow command but not read its output or stop it, and the step stayed
+idle until the time limit of its turn.
+
+This applies to a Workflow agent step with `tools:`, to a sub-agent started with
+`spawn_agent` and `tools`, and to the sessions they start. Their native tasks get the read
+and stop tools, and for `bash` the list tool too. In a session with a sandbox, only the tools
+that the sandbox offers are added. Stored Workflows do not change, and the steps of a running
+Workflow get the tools from their next turn. A list that names only `read_powershell` still
+gives no shell.
+
 ## 0.8.30 — 2026-12-31
 
 **Upgrade: stop every process of the old version, deploy, then start the new

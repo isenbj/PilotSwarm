@@ -20,6 +20,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compileWorkflow, parseWorkflowIr, WORKFLOW_AGENT_TOOLS_MAX } from "../../dist/workflow/compiler.js";
 import { describeWorkflowStates } from "../../dist/workflow/runtime.js";
+import { buildToolsSandboxRoutingTable } from "../../dist/tools-sandbox-routing.js";
 import { SessionManager, buildBindingFingerprintInput, workflowAgentToolAllowlist, workflowLimitedSdkTools } from "../../dist/session-manager.js";
 const yaml = (tools) => `
 apiVersion: pilotswarm.dev/v1
@@ -97,10 +98,29 @@ test("the allowlist: the limit, with complete_workflow_node for the state's own 
     assert.deepEqual(workflowAgentToolAllowlist({ workflowToolLimit: [], workflowAgentChild: true }), ["complete_workflow_node"]);
     assert.deepEqual(workflowAgentToolAllowlist({ workflowToolLimit: ["web_fetch", "read_facts"], workflowAgentChild: true }),
         ["complete_workflow_node", "read_facts", "web_fetch"]);
+    // A listed shell tool brings the tools that read, stop and list its background commands.
+    assert.deepEqual(workflowAgentToolAllowlist({ workflowToolLimit: ["powershell", "view"], workflowAgentChild: true }),
+        ["complete_workflow_node", "list_powershell", "powershell", "read_powershell", "stop_powershell", "view"]);
+    assert.deepEqual(workflowAgentToolAllowlist({ workflowToolLimit: ["bash", "read_bash"] }), ["bash", "list_bash", "read_bash", "stop_bash"]);
+    assert.deepEqual(workflowAgentToolAllowlist({ workflowToolLimit: ["read_powershell"] }), ["read_powershell"], "a companion alone grants no shell");
     const parts = { capabilityFingerprint: 1, baseAgentPolicy: null, sdkSkillDirectories: [], boundAgentName: null, boundAgentSource: null, boundAgentCopy: null,
         mcpServers: {}, excludedTools: [], tools: [] };
     assert.equal(Object.hasOwn(buildBindingFingerprintInput(parts), "availableTools"), false);
     assert.deepEqual(buildBindingFingerprintInput({ ...parts, availableTools: ["read_facts"] }).availableTools, ["read_facts"]);
+});
+
+test("in a session with a sandbox, a listed shell tool also brings the companions that the sandbox offers", () => {
+    const offered = ["view", "bash", "read_bash", "stop_bash", "list_bash"].map(name => ({ name, description: name, inputSchema: { type: "object", properties: {} } }));
+    const admitted = (names, limit) => buildToolsSandboxRoutingTable({
+        binding: { kind: "dedicated", sandboxId: "sandbox", allocationId: "allocation", providerId: "provider", profileId: "profile",
+            profileRevision: "1", ownerId: "user", lifetime: "dedicated", membershipState: "active" },
+        workerBuiltInNames: offered.map(tool => tool.name), registeredTools: [], systemToolNames: [], mcpServers: {},
+        grants: { allowedTools: null, sandboxToolLimit: new Set(workflowAgentToolAllowlist({ workflowToolLimit: limit })) },
+        executorCapabilities: { tools: names, builtInTools: offered.filter(tool => names.includes(tool.name)), sandboxOs: "linux" },
+    }).admittedManagedBuiltIns.map(tool => tool.name).sort();
+    assert.deepEqual(admitted(["view", "bash", "read_bash", "stop_bash", "list_bash"], ["bash"]), ["bash", "list_bash", "read_bash", "stop_bash"]);
+    assert.deepEqual(admitted(["view", "bash"], ["bash"]), ["bash"], "a tool the sandbox does not offer is not added");
+    assert.deepEqual(admitted(["view", "bash", "read_bash"], ["read_bash"]), ["read_bash"]);
 });
 
 test("PilotSwarm's own tools under a limit: only the ones it names (as name or custom:name); all of them without a limit", () => {

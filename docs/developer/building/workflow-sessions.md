@@ -332,7 +332,12 @@ A stop that lets started nodes finish reads **Stopped**; **Cancel now** reads
 - **Agent node tool limit: `tools: none | [names]`** (stage 2.1). Absent, an
   agent node's agent session has its session's tools. `tools: none` leaves it only
   `complete_workflow_node`; a list (1 to 64 distinct tool names, as the agent
-  sees them) leaves it those and `complete_workflow_node`. The limit applies
+  sees them) leaves it those and `complete_workflow_node`. A listed shell tool
+  also brings the tools that manage its background commands
+  (`withShellCompanionTools`): `powershell` brings `read_powershell`,
+  `stop_powershell` and `list_powershell`, and `bash` brings `read_bash`,
+  `stop_bash` and `list_bash`. The stored list does not change, and a sub-agent
+  started with `spawn_agent` and `tools` follows the same rule. The limit applies
   to the node's agent session and every session it starts. Each turn reads it from the
   node's run revision (a later revision never changes a running visit) and
   offers the Copilot session only those tools (`availableTools`). The CLI's
@@ -341,7 +346,8 @@ A stop that lets started nodes finish reads **Stopped**; **Cancel now** reads
   the list names (`workflowLimitedSdkTools`); a PilotSwarm tool the model
   guesses anyway is unknown to the CLI and never runs. Native
   tasks it starts (`task`: the swarm workers and adopted repository agents)
-  are held to the same list: their declared tools and MCP grants are cut to
+  are held to the same list, with the companions a worker has (none has
+  `list_powershell`): their declared tools and MCP grants are cut to
   it, and a worker's call of any other tool (such as `bash`) is refused; a
   worker never gets `complete_workflow_node`. The Node panel and the
   terminal say the limit. **Known limit:** a worker of an
