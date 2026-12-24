@@ -97,6 +97,11 @@ test("the allowlist: the limit, with complete_workflow_node for the state's own 
     assert.deepEqual(workflowAgentToolAllowlist({ workflowToolLimit: [], workflowAgentChild: true }), ["complete_workflow_node"]);
     assert.deepEqual(workflowAgentToolAllowlist({ workflowToolLimit: ["web_fetch", "read_facts"], workflowAgentChild: true }),
         ["complete_workflow_node", "read_facts", "web_fetch"]);
+    // A listed shell tool brings the tools that read, stop and list its background commands.
+    assert.deepEqual(workflowAgentToolAllowlist({ workflowToolLimit: ["powershell", "view"], workflowAgentChild: true }),
+        ["complete_workflow_node", "list_powershell", "powershell", "read_powershell", "stop_powershell", "view"]);
+    assert.deepEqual(workflowAgentToolAllowlist({ workflowToolLimit: ["bash", "read_bash"] }), ["bash", "list_bash", "read_bash", "stop_bash"]);
+    assert.deepEqual(workflowAgentToolAllowlist({ workflowToolLimit: ["read_powershell"] }), ["read_powershell"], "a companion alone grants no shell");
     const parts = { capabilityFingerprint: 1, baseAgentPolicy: null, sdkSkillDirectories: [], boundAgentName: null, boundAgentSource: null, boundAgentCopy: null,
         mcpServers: {}, excludedTools: [], tools: [] };
     assert.equal(Object.hasOwn(buildBindingFingerprintInput(parts), "availableTools"), false);
