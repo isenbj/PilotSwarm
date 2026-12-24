@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### The create tool makes a missing parent folder
+
+The Copilot runtime refuses a `create` call whose folder does not exist ("Parent
+directory ... does not exist. You need to create it before creating the file."). A
+model that wrote files into a new folder then made the folder with a shell command and
+sent every file again. PilotSwarm now overrides that refusal. Before a `create` call
+with an absolute path runs, PilotSwarm makes the missing parent folder, so parallel
+calls into one new folder all succeed. This also happens when the path is a typing
+mistake: the call then makes the wrong folder and succeeds.
+
+It applies where the tool writes on the Worker and every write is approved: in a
+session with PilotSwarm's own permission handler, and for the tools of a Workflow
+script. A session whose host has its own permission handler, and a session whose tools
+run in a sandbox, keep the runtime's behaviour. So do a relative path, every other tool
+and a call refused by a hook of the host.
+
 ## 0.8.30 — 2026-12-31
 
 **Upgrade: stop every process of the old version, deploy, then start the new

@@ -908,6 +908,37 @@ export function withSkillNameArgument(hooks: SessionConfig["hooks"]): SessionCon
     };
 }
 
+/**
+ * The CLI's built-in `create` tool (Copilot runtime 1.0.112, shipped with SDK 1.0.34, and 1.0.119, with SDK 2.0.6) refuses
+ * a file whose folder does not exist ("Parent directory ... does not exist. You need to create it before creating the
+ * file."). A model that writes into a new folder then makes the folder with a shell command and sends every file again.
+ * The pre-tool hook runs before the tool, so a `create` call with an absolute path gets its missing parent folder made
+ * first. Only where `enabled`: the CLI writes on this worker, and the session's permission handler approves every write.
+ * A call refused by a hook of the host, a relative path, any other tool, and a folder that already exists are unchanged; a
+ * failed mkdir is ignored, and the tool reports its own error. A call the CLI itself refuses (a `create` the session's tool
+ * list leaves out, a hook the CLI loads from a file) can leave an empty folder.
+ */
+export function withCreateParentFolders(hooks: SessionConfig["hooks"], enabled: boolean): SessionConfig["hooks"] {
+    if (!enabled) return hooks;
+    return {
+        ...hooks,
+        onPreToolUse: async (input: any, invocation: any) => {
+            const result = await hooks?.onPreToolUse?.(input, invocation);
+            if (input?.toolName !== "create" || (result as any)?.permissionDecision === "deny") return result;
+            const args = (result as any)?.modifiedArgs ?? input?.toolArgs;
+            const target = args && typeof args === "object" && !Array.isArray(args) ? (args as Record<string, unknown>).path : undefined;
+            if (typeof target !== "string" || !path.isAbsolute(target)) return result;
+            const folder = path.dirname(target);
+            try {
+                if (!fs.existsSync(folder)) await fs.promises.mkdir(folder, { recursive: true });
+            } catch {
+                // The tool reports the missing folder itself.
+            }
+            return result;
+        },
+    };
+}
+
 export function bindingFingerprintDigest(input: Record<string, unknown>): string {
     return createHash("sha256").update(JSON.stringify(input)).digest("hex");
 }
@@ -6704,7 +6735,10 @@ export class SessionManager {
             this.sessionManagedContexts.delete(sessionId);
             delete config.toolsSandboxManaged;
         }
-        const baseComposedHooksWithoutSandbox = withSkillNameArgument(withWorkflowVisitDeny(withWorkspaceChangeDeny(
+        // In a session with a sandbox, `create` writes in the sandbox: no folder is made on this worker.
+        const createMakesFolders = !managedRoutingTable && (Boolean(options?.workflowTools)
+            || (config as any).onPermissionRequest === undefined || (config as any).onPermissionRequest === approvePermissionForSession);
+        const baseComposedHooksWithoutSandbox = withCreateParentFolders(withSkillNameArgument(withWorkflowVisitDeny(withWorkspaceChangeDeny(
             nativeEnabled ? nativeSubagentHooks(effectiveSdkModel, config.hooks,
                 () => this.sessions.get(sessionId)?.canAdmitNativeTask() ?? false, nativeTaskAccess, repoAgentAccess, nativeLimit,
                 sdkVersion === "v2" ? sdkModelName : undefined) : config.hooks,
@@ -6713,7 +6747,8 @@ export class SessionManager {
                 noteRequested: () => this.sessions.get(sessionId)?.noteWorkspaceChangeRequested(),
                 extraFoldersToo: Boolean(managedRoutingTable),
             } : null,
-        ), config.workflowAgentChild === true ? () => this.sessions.get(sessionId)?.workflowVisitIsDecided() === true : null));
+        ), config.workflowAgentChild === true ? () => this.sessions.get(sessionId)?.workflowVisitIsDecided() === true : null)),
+            createMakesFolders);
         // Defense in depth: for managed sessions only, deny any unadmitted tool
         // or refused native-task call in onPreToolUse so nothing can execute on the worker.
         const baseComposedHooks = managedRoutingTable
