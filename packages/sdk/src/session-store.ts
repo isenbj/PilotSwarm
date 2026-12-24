@@ -31,6 +31,11 @@ const TRANSIENT_DIRECTORY_RENAME_CODES = new Set(["EACCES", "EBUSY", "ENOTEMPTY"
 /** Name prefix of a local folder that was moved away to be deleted. */
 const DISCARDED_DIR_PREFIX = ".ps-evict-";
 
+/** Whether a filesystem error is one that a retry of the same move may clear (a handle held for a moment). */
+export function isTransientDirectoryRenameError(error: unknown): boolean {
+    return TRANSIENT_DIRECTORY_RENAME_CODES.has((error as { code?: unknown } | null)?.code as string);
+}
+
 /** Windows can briefly retain directory handles after recursive removal. */
 export async function renameDirectoryWithRetry(source: string, destination: string): Promise<void> {
     const maxAttempts = 8;

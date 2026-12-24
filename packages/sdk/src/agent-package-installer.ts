@@ -16,7 +16,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import { pathToFileURL } from "url";
-import type { ArtifactStore } from "./session-store.js";
+import { isTransientDirectoryRenameError, renameDirectoryWithRetry, type ArtifactStore } from "./session-store.js";
 import type { AgentPackageInstallEntry, SessionCatalog } from "./cms.js";
 import { extractAgentPackageTarGz } from "./agent-package-format.js";
 import { fetchAgentPackageTarGz } from "./agent-package-service.js";
@@ -38,6 +38,13 @@ export interface InstalledAgentPackage {
     workerModulePath: string | null;
     status: "ok" | "error";
     error?: string;
+    /**
+     * Set on an install that failed with a filesystem error a later attempt
+     * may not hit (EACCES, EBUSY, ENOTEMPTY, EPERM: antivirus or an indexer
+     * holding a newly unpacked file). Not set for a deterministic failure such
+     * as a sha mismatch or a corrupt tarball.
+     */
+    retryable?: boolean;
 }
 
 export interface AgentPackageInstallResult {
@@ -83,6 +90,73 @@ function readMetaSha(dir: string): string | null {
     }
 }
 
+const EXTRACTION_PREFIX = ".tmp-";
+/** Extraction dirs of one package this process could not delete before it stops unpacking that package again. */
+const MAX_ABANDONED_EXTRACTIONS_PER_PACKAGE = 2;
+/**
+ * Age after which an extraction dir this process does not know about (left by
+ * a stopped process) is deleted. Far longer than any unpack takes, so another
+ * installer's extraction in progress is never touched.
+ */
+const STALE_EXTRACTION_AGE_MS = 60 * 60_000;
+
+/**
+ * Extraction dirs this process gave up on because deleting them failed
+ * (antivirus or an indexer can hold the files that also blocked the move into
+ * place), keyed by path, with the package dir they were meant for and the
+ * last delete error. Every later install in the same cache deletes them again.
+ */
+const abandonedExtractions = new Map<string, { target: string; error: unknown }>();
+
+/** Delete an extraction dir that is no longer needed; remember it when the delete fails. */
+function discardExtraction(tmp: string, target: string): void {
+    try {
+        fs.rmSync(tmp, { recursive: true, force: true });
+        abandonedExtractions.delete(tmp);
+    } catch (error) {
+        abandonedExtractions.set(tmp, { target, error });
+    }
+}
+
+/**
+ * Delete again the extraction dirs this process abandoned in `cacheDir`, and
+ * any other extraction dir there older than STALE_EXTRACTION_AGE_MS.
+ * Best-effort: what cannot be deleted yet stays for the next install.
+ */
+function reclaimAbandonedExtractions(cacheDir: string): void {
+    for (const [tmp, { target }] of [...abandonedExtractions]) {
+        if (path.dirname(tmp) === cacheDir) discardExtraction(tmp, target);
+    }
+    let names: string[];
+    try {
+        names = fs.readdirSync(cacheDir);
+    } catch {
+        return;
+    }
+    const now = Date.now();
+    for (const name of names) {
+        if (!name.startsWith(EXTRACTION_PREFIX)) continue;
+        const tmp = path.join(cacheDir, name);
+        if (abandonedExtractions.has(tmp)) continue;
+        try {
+            if (now - fs.statSync(tmp).mtimeMs >= STALE_EXTRACTION_AGE_MS) {
+                fs.rmSync(tmp, { recursive: true, force: true });
+            }
+        } catch { /* best-effort: tried again on the next install */ }
+    }
+}
+
+/** Throw when this package already has as many undeletable extraction dirs as it may leave behind. */
+function assertExtractionBudget(target: string): void {
+    const left = [...abandonedExtractions.values()].filter((abandoned) => abandoned.target === target);
+    if (left.length < MAX_ABANDONED_EXTRACTIONS_PER_PACKAGE) return;
+    const cause: any = left[left.length - 1].error;
+    throw Object.assign(
+        new Error(`${left.length} earlier extraction directories of this package cannot be deleted yet: ${String(cause?.message ?? cause)}`),
+        { code: cause?.code },
+    );
+}
+
 /**
  * Materialize every enabled package's active version into cacheDir.
  * Reads the epoch FIRST so a mutation that lands mid-install makes the next
@@ -96,12 +170,23 @@ function readMetaSha(dir: string): string | null {
  * package. `installAgentPackages` installs the registry's active versions
  * this way; a worker installs an exact earlier version the same way into a
  * cache of its own (agent-package-pins.ts).
+ *
+ * The move of the unpacked directory into place is retried a few times on a
+ * short-lived filesystem error. When it still fails, the result is marked
+ * `retryable` so the worker installs it again on its next poll. An
+ * extraction directory that cannot be deleted after a failure is deleted
+ * again on later installs; a package stops unpacking again while it already
+ * left MAX_ABANDONED_EXTRACTIONS_PER_PACKAGE of them, so retries cannot fill
+ * the disk.
  */
 export async function installAgentPackageEntry(
     entry: AgentPackageInstallEntry,
     cacheDir: string,
     artifactStore: ArtifactStore,
 ): Promise<InstalledAgentPackage> {
+    // One canonical form (absolute, no trailing separator), so the extraction
+    // dirs tracked for this cache match it on later installs.
+    cacheDir = path.resolve(cacheDir);
     fs.mkdirSync(cacheDir, { recursive: true });
     const dir = path.join(cacheDir, cacheDirNameFor(entry));
     const installed: InstalledAgentPackage = {
@@ -117,14 +202,16 @@ export async function installAgentPackageEntry(
         status: "ok",
     };
     try {
+        reclaimAbandonedExtractions(cacheDir);
         if (readMetaSha(dir) !== entry.sha256) {
+            assertExtractionBudget(dir);
             const targz = await fetchAgentPackageTarGz(
                 artifactStore, entry.artifactFilename, entry.sha256,
             );
             // Unpack to a sibling tmp dir, stamp the sidecar, then rename
             // into place so a crash mid-unpack never yields a half dir
             // that passes the sidecar check.
-            const tmp = fs.mkdtempSync(path.join(cacheDir, ".tmp-"));
+            const tmp = fs.mkdtempSync(path.join(cacheDir, EXTRACTION_PREFIX));
             try {
                 extractAgentPackageTarGz(targz, tmp);
                 fs.writeFileSync(
@@ -133,19 +220,19 @@ export async function installAgentPackageEntry(
                 );
                 try {
                     fs.rmSync(dir, { recursive: true, force: true });
-                    fs.renameSync(tmp, dir);
+                    await renameDirectoryWithRetry(tmp, dir);
                 } catch (raceError) {
                     // Shared-cache race (local multi-worker): if a
                     // concurrent installer won and the dir now carries the
                     // right sha, that IS success — content is identical.
                     if (readMetaSha(dir) === entry.sha256) {
-                        fs.rmSync(tmp, { recursive: true, force: true });
+                        discardExtraction(tmp, dir);
                     } else {
                         throw raceError;
                     }
                 }
             } catch (error) {
-                fs.rmSync(tmp, { recursive: true, force: true });
+                discardExtraction(tmp, dir);
                 throw error;
             }
         }
@@ -154,6 +241,7 @@ export async function installAgentPackageEntry(
     } catch (error: any) {
         installed.status = "error";
         installed.error = String(error?.message ?? error);
+        if (isTransientDirectoryRenameError(error)) installed.retryable = true;
     }
     return installed;
 }

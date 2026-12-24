@@ -420,6 +420,12 @@ export class PilotSwarmWorker {
     private _agentPackagesCacheDir: string | null = null;
     private _agentPackagesRefreshMs = 20_000;
     private _agentPackagesEpoch = -1;
+    /**
+     * A package of the last refresh failed with a short-lived filesystem
+     * error (InstalledAgentPackage.retryable): the next poll installs again
+     * even when the registry epoch has not moved.
+     */
+    private _agentPackagesInstallRetryPending = false;
     private _agentPackagesTimer: ReturnType<typeof setInterval> | null = null;
     private _agentPackagesRefreshing = false;
     /** Tools contributed by installed packages, merged under static tools. */
@@ -1676,7 +1682,8 @@ export class PilotSwarmWorker {
      * live catalog. Startup calls this once before the runtime exists; the
      * epoch poll calls it forever after. Never throws: a registry outage or
      * a broken package degrades to "packages unchanged/quarantined", never
-     * to a dead worker.
+     * to a dead worker. A package quarantined by a short-lived filesystem
+     * error is installed again on the next poll, without an epoch change.
      *
      * SessionManager adopts one package snapshot per turn. Handler-only changes
      * re-register in place; changed prompts, declarations or MCP grants recreate
@@ -1726,7 +1733,7 @@ export class PilotSwarmWorker {
         this._agentPackagesRefreshing = true;
         try {
             const currentEpoch = await this._catalog.agentRegistryEpoch();
-            if (!opts.force && currentEpoch === this._agentPackagesEpoch) {
+            if (!opts.force && currentEpoch === this._agentPackagesEpoch && !this._agentPackagesInstallRetryPending) {
                 return;
             }
 
@@ -1864,6 +1871,11 @@ export class PilotSwarmWorker {
             this._pushMergedToolRegistry();
 
             this._agentPackagesEpoch = result.epoch;
+            // An epoch is not converged while a package waits out a
+            // short-lived filesystem error; a deterministic failure waits for
+            // the registry to change, as before.
+            this._agentPackagesInstallRetryPending = [...result.packages, ...pinnedRevisions]
+                .some((p) => p.status === "error" && p.retryable === true);
             // Heartbeat state keys by name for the common case, but two
             // packages CAN share a name (scope shadowing). Collapsing those
             // to one row hid exactly the collision an operator needs to see —
