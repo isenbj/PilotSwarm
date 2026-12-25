@@ -997,7 +997,10 @@ as invalid output. Error completions are not gated.
 For a newly started Workflow, plain and named agent steps receive the
 packages that the starting session activated with `use_package`. A named
 agent keeps its own tools. The state's `tools:` is a ceiling on both sets;
-`tools: none` permits no delegated tools. A step cannot activate a package:
+`tools: none` permits no delegated tools. A listed shell tool brings the tools
+that manage its background commands: `powershell` also gives
+`read_powershell`, `stop_powershell` and `list_powershell`, and `bash` also
+gives `read_bash`, `stop_bash` and `list_bash`. A step cannot activate a package:
 activate it in the starting session before Start. Its sub-agents do not
 receive those selections, and ordinary `spawn_agent` package selection is unchanged.
 
