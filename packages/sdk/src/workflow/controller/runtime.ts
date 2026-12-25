@@ -248,6 +248,11 @@ export interface ControllerState {
      * continue-as-new (J1e), until none is owed (absent: none).
      */
     owedCuts?: ControllerOwedCut[];
+    /**
+     * limits.resetAt: `steps` when the run last entered one of the plan's reset waits, before that visit (absent: never).
+     * The limit counts the visits from there, the reset wait included.
+     */
+    resetSteps?: number;
 }
 
 /** A cut branch whose work's effect stop or child end is still owed (J1d), and why it was cut. */
@@ -329,6 +334,12 @@ export interface ControllerPlan {
      * here: its collection and admissions report it.
      */
     deadlineMs?: number;
+    /**
+     * limits.resetAt: the outer-graph wait states whose admission starts the count of visits again, and the limit of
+     * every round after the first (the IR's, without a rerun's unwalked visits). Absent without resetAt, so a plan
+     * recorded before it exists reads the same.
+     */
+    reset?: { at: string[]; maxNodeExecutions: number };
 }
 
 export interface ControllerResult {
@@ -422,6 +433,8 @@ export function parseControllerState(value: unknown): ControllerState {
         expect(item.reason === "failFast" || item.reason === "join" || item.reason === "timeout", `owed cut ${index} reason is invalid`);
         return { scopeId: text(item.scopeId, "scopeId"), reason: item.reason as BranchCancelReason };
     });
+    expect(state.resetSteps === undefined || (typeof state.resetSteps === "number" && Number.isSafeInteger(state.resetSteps)
+        && state.resetSteps >= 0 && state.resetSteps < state.steps), "resetSteps is invalid");
     return {
         irSha256: text(state.irSha256, "irSha256"),
         steps: state.steps,
@@ -429,6 +442,7 @@ export function parseControllerState(value: unknown): ControllerState {
         catchAllEntered: state.catchAllEntered === true,
         ...(parallels !== undefined ? { parallels } : {}),
         ...(owedCuts !== undefined ? { owedCuts } : {}),
+        ...(typeof state.resetSteps === "number" ? { resetSteps: state.resetSteps } : {}),
         cursors: state.cursors.map((cursor, index) => {
             const item = record(cursor, `cursor ${index}`);
             const deadlineMs = item.deadlineMs === undefined || item.deadlineMs === null ? null : item.deadlineMs;
@@ -515,12 +529,22 @@ export function parsePlan(value: unknown): ControllerPlan {
     expect(plan.realAgents === undefined || (plan.test === true && plan.realAgents === true), "plan real-agent flag is invalid");
     expect(plan.deadlineMs === undefined || (typeof plan.deadlineMs === "number" && Number.isSafeInteger(plan.deadlineMs) && plan.deadlineMs > 0),
         "plan deadline is invalid");
+    let reset: ControllerPlan["reset"];
+    if (plan.reset !== undefined) {
+        const raw = record(plan.reset, "plan reset");
+        expect(Array.isArray(raw.at) && raw.at.length > 0
+            && raw.at.every(id => typeof id === "string" && parsed[id]?.type === "wait")
+            && typeof raw.maxNodeExecutions === "number" && Number.isSafeInteger(raw.maxNodeExecutions) && raw.maxNodeExecutions >= 1,
+        "plan reset is invalid");
+        reset = { at: [...raw.at as string[]], maxNodeExecutions: raw.maxNodeExecutions };
+    }
     return {
         name: text(plan.name, "name"), version: text(plan.version, "version"), initial: text(plan.initial, "initial"),
         maxNodeExecutions: plan.maxNodeExecutions, wakeBackstopMs: plan.wakeBackstopMs, catchAll, nodes: parsed,
         ...(plan.test === true ? { test: true as const } : {}),
         ...(plan.realAgents === true ? { realAgents: true as const } : {}),
         ...(typeof plan.deadlineMs === "number" ? { deadlineMs: plan.deadlineMs } : {}),
+        ...(reset !== undefined ? { reset } : {}),
     };
 }
 

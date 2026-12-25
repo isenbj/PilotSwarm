@@ -1257,7 +1257,9 @@ admitted controller version.
   session's turn fails for good (for example, retries used up on a model rate
   limit) ends at once with `execution_failed` and takes that route.
 - **Bound every loop.** Count rounds in the data the loop carries, or rely on
-  `limits.maxNodeExecutions` (default 1,000).
+  `limits.maxNodeExecutions` (default 1,000). A loop meant to run for as long
+  as it is needed names its wait in `limits.resetAt`: each time the run enters
+  that wait, the count starts again, so the limit bounds one round.
 - **Scripts run at least once.** A lost worker lock runs a script again from
   its start. Make tool calls safe to repeat, or check before you change
   something.
