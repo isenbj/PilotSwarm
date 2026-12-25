@@ -12,11 +12,11 @@ const names = ["pkg_tool_a", "pkg_tool_b"];
 
 describe("Workflow composition through real worker child turns", () => {
     it.each([
-        { name: "parent unload", grant: undefined, ceiling: ["pkg_tool_a"], expected: ["complete_workflow_node", "pkg_tool_a"], unload: true },
-        { name: "grant none", grant: "none", ceiling: ["pkg_tool_a"], expected: ["complete_workflow_node"] },
-        { name: "temporary registry", grant: undefined, ceiling: ["pkg_tool_a"], expected: ["complete_workflow_node", "pkg_tool_a"], registryFailure: true },
+        { name: "parent unload", grant: undefined, ceiling: ["pkg_tool_a"], expected: ["complete_workflow_node", "pkg_tool_a", "read_workflow_node_input"], unload: true },
+        { name: "grant none", grant: "none", ceiling: ["pkg_tool_a"], expected: ["complete_workflow_node", "read_workflow_node_input"] },
+        { name: "temporary registry", grant: undefined, ceiling: ["pkg_tool_a"], expected: ["complete_workflow_node", "pkg_tool_a", "read_workflow_node_input"], registryFailure: true },
         { name: "deployment tool", grant: undefined, ceiling: ["pkg_tool_a", "dep_tool_x"],
-            expected: ["complete_workflow_node", "dep_tool_x", "pkg_tool_a"] },
+            expected: ["complete_workflow_node", "dep_tool_x", "pkg_tool_a", "read_workflow_node_input"] },
     ])("$name pins the Start selections and applies grant $grant with a real child ceiling", { timeout: 180_000 },
         async ({ grant, ceiling, expected, unload, registryFailure }) => {
             const env = getEnv();

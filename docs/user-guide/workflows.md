@@ -997,7 +997,10 @@ as invalid output. Error completions are not gated.
 For a newly started Workflow, plain and named agent steps receive the
 packages that the starting session activated with `use_package`. A named
 agent keeps its own tools. The state's `tools:` is a ceiling on both sets;
-`tools: none` permits no delegated tools. A step cannot activate a package:
+`tools: none` permits no delegated tools. A listed shell tool brings the tools
+that manage its background commands: `powershell` also gives
+`read_powershell`, `stop_powershell` and `list_powershell`, and `bash` also
+gives `read_bash`, `stop_bash` and `list_bash`. A step cannot activate a package:
 activate it in the starting session before Start. Its sub-agents do not
 receive those selections, and ordinary `spawn_agent` package selection is unchanged.
 
@@ -1096,6 +1099,7 @@ limit:
 | A parallel branch's output, joined with the other branches | 256 KiB for the joined output | the parallel state, `invalid_output` |
 | A script that collects several children's results | 256 KiB for its output | the script, `invalid_output` |
 | A `send` or `request` message | 16 KiB | the state, `invalid_input` |
+| An agent step's prompt (its schemas and task; an input that does not fit is passed by reference) | 60 KiB for the whole prompt | the agent step, `invalid_input` |
 | The run's output | 256 KiB | the run |
 
 For example, a `forEach` over two children whose outputs are 150 KiB each,
@@ -1107,6 +1111,20 @@ you need it. Saving a definition warns `WORKFLOW_ENDED_WHOLE_OUTPUT` when a
 child's whole output reaches a message, a joined branch output, or (two or
 more of them) the run's output with no mapping in between. The
 `workflow-limits` skill lists every size limit a run meets.
+
+**A large agent step input is passed by reference.** A state's input may be
+256 KiB, but an agent step's prompt goes to its agent session in one message,
+and a session takes at most 61,440 bytes in one message (the input with the
+step's schemas, task and the Workflow's own words, as JSON). When the prompt
+with the input is larger, the input is passed by reference: the prompt's
+`input` is `{ inputByReference: { nodeExecutionId, bytes, sha256, tool } }`
+and the agent reads the input with the `read_workflow_node_input` tool, in
+pages of at most 30,000 characters, before it works. Only a prompt that is
+still too large without its input (its schemas and task) fails the agent step
+at once with `invalid_input`, naming its size and the limit; nothing is sent.
+A `send` or `request` whose message grows past the limit fails the same way.
+Each page is a tool call, so map only the fields a step needs, and put large
+data in an artifact or a fact and pass its key.
 
 ### What a script may call
 

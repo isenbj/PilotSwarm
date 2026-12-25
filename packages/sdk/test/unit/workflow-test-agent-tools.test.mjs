@@ -30,8 +30,8 @@ import { parseTestFixtures } from "../../dist/workflow/test-mode.js";
 
 const SCOPE = { workflowSessionId: "W", runId: "run-1", nodeExecutionId: "nx-1", stateId: "review", agentSessionId: "C" };
 
-test("intercepts every framework tool's handler but the state's completion and ask_user, and keeps the declarations", async () => {
-    assert.deepEqual([...WORKFLOW_TEST_AGENT_UNINTERCEPTED_TOOLS], ["complete_workflow_node", "ask_user"]);
+test("intercepts every framework tool's handler but the state's completion, its input read and ask_user, and keeps the declarations", async () => {
+    assert.deepEqual([...WORKFLOW_TEST_AGENT_UNINTERCEPTED_TOOLS], ["complete_workflow_node", "read_workflow_node_input", "ask_user"]);
     const live = [];
     const tools = ["read_build", "wait", "spawn_agent", "complete_workflow_node", "ask_user"].map(name => ({
         name, description: `${name} tool`, parameters: { type: "object" }, overridesBuiltInTool: name === "wait",

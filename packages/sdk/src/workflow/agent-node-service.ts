@@ -1,7 +1,7 @@
 import { WORKFLOW_COMMAND_QUEUE } from "./commands.js";
 import { AGENT_REPORTED_ERROR_CODES, WORKFLOW_AGENT_COMPLETION_TOOL } from "./compiler.js";
 import { workflowStoreFailure } from "./failure.js";
-import { jsonbSafeText, type JsonValue } from "./json.js";
+import { canonicalJson, jsonbSafeText, sha256Hex, utf8ByteLength, type JsonValue } from "./json.js";
 import { promptSafeJson } from "./parent-messages.js";
 import { redactWorkflowErrorValue } from "./redact.js";
 import {
@@ -59,6 +59,100 @@ export const COMPLETE_WORKFLOW_NODE_TOOL_SPEC = {
         required: ["operation_id"],
     },
 } as const;
+
+/** The tool an agent state's child reads its state's input with, in pages (an input passed by reference in particular). */
+export const READ_WORKFLOW_NODE_INPUT_TOOL = "read_workflow_node_input";
+
+/** The most characters of the input's JSON text one read_workflow_node_input call returns, and its default. */
+export const WORKFLOW_NODE_INPUT_PAGE_CHARS = 30_000;
+
+/** The read_workflow_node_input tool's description and parameters. */
+export const READ_WORKFLOW_NODE_INPUT_TOOL_SPEC = {
+    description:
+        "Read the input of the workflow state this session runs, as canonical JSON text, one page at a time. Use it when the input in "
+        + "your prompt is { inputByReference: ... } (the input was too large to send in the prompt), or to read the input again. Call it "
+        + "with offset 0, then again with offset set to nextOffset until nextOffset is null; join the text pieces in order and parse the "
+        + "whole as JSON: that value is the input. bytes and sha256 describe the whole text (UTF-8). Returns AGENT_NODE_NOT_FOUND for a "
+        + "node execution this session does not run, and WORKFLOW_COMMAND_INVALID for a bad argument.",
+    parameters: {
+        type: "object",
+        properties: {
+            node_execution_id: {
+                type: "string",
+                description: "The node execution your prompt names (default: the one this turn works on).",
+            },
+            offset: { type: "number", description: "Where the page starts, in characters of the JSON text (default 0; then nextOffset)." },
+            max_chars: { type: "number", description: `The most characters to return, 1 to ${WORKFLOW_NODE_INPUT_PAGE_CHARS} (default ${WORKFLOW_NODE_INPUT_PAGE_CHARS}).` },
+        },
+    },
+} as const;
+
+/** What an agent state's prompt carries instead of an input too large for one message: where to read it, its size and hash. */
+export interface WorkflowAgentInputReference {
+    nodeExecutionId: string;
+    bytes: number;
+    sha256: string;
+    tool: typeof READ_WORKFLOW_NODE_INPUT_TOOL;
+}
+
+/** The reference to node execution `nodeExecutionId`'s input, measured as read_workflow_node_input returns it. */
+export function workflowAgentInputReference(nodeExecutionId: string, input: JsonValue): WorkflowAgentInputReference {
+    const text = canonicalJson(input);
+    return { nodeExecutionId, bytes: utf8ByteLength(text), sha256: sha256Hex(text), tool: READ_WORKFLOW_NODE_INPUT_TOOL };
+}
+
+function pageArg(args: Record<string, unknown>, name: string, fallback: number, min: number, max: number): number {
+    const value = args[name];
+    if (value === undefined || value === null) return fallback;
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min || value > max) {
+        throw new WorkflowStoreError("WORKFLOW_COMMAND_INVALID", `${name} must be an integer from ${min} to ${max}.`);
+    }
+    return value;
+}
+
+/**
+ * read_workflow_node_input: the stored, validated input of an agent state's node execution whose child is the caller (the
+ * host-stamped session, never an argument), as its canonical JSON text, one page at a time. Without node_execution_id it
+ * reads the turn's visit, else the newest visit of the caller. Reads only; returns JSON.
+ */
+export async function readWorkflowNodeInputFromTool(args: Record<string, unknown>, context: {
+    callerSessionId: string;
+    store: Pick<WorkflowStore, "readAgentInvocation" | "readAgentInvocationByChild" | "readNodeExecution">;
+    turnVisit?: string | null;
+}): Promise<string> {
+    try {
+        const named = args.node_execution_id;
+        if (named !== undefined && named !== null && (typeof named !== "string" || named === "")) {
+            throw new WorkflowStoreError("WORKFLOW_COMMAND_INVALID", "node_execution_id must be a non-empty string.");
+        }
+        const offset = pageArg(args, "offset", 0, 0, Number.MAX_SAFE_INTEGER);
+        const maxChars = pageArg(args, "max_chars", WORKFLOW_NODE_INPUT_PAGE_CHARS, 1, WORKFLOW_NODE_INPUT_PAGE_CHARS);
+        const id = typeof named === "string" ? named : typeof context.turnVisit === "string" ? context.turnVisit : null;
+        const invocation = id !== null ? await context.store.readAgentInvocation(id)
+            : await context.store.readAgentInvocationByChild(context.callerSessionId);
+        const notFound = new WorkflowStoreError("AGENT_NODE_NOT_FOUND", id !== null
+            ? `node_execution_id ${id} is not a workflow agent state this session runs.` : "This session is not running a workflow agent state.");
+        if (!invocation || invocation.childSessionId !== context.callerSessionId) throw notFound;
+        const node = await context.store.readNodeExecution(invocation.nodeExecutionId);
+        if (!node || node.nodeType !== "agent") throw notFound;
+        const text = canonicalJson(node.input);
+        if (offset > text.length) {
+            throw new WorkflowStoreError("WORKFLOW_COMMAND_INVALID", `offset ${offset} is past the end of the input (${text.length} characters).`);
+        }
+        let end = Math.min(text.length, offset + maxChars);
+        // A page never ends between the two halves of a surrogate pair, so every page is well-formed text.
+        if (end < text.length && end - offset > 1) {
+            const last = text.charCodeAt(end - 1);
+            if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+        }
+        return JSON.stringify({
+            ok: true, nodeExecutionId: invocation.nodeExecutionId, offset, nextOffset: end < text.length ? end : null,
+            totalChars: text.length, bytes: utf8ByteLength(text), sha256: sha256Hex(text), text: text.slice(offset, end),
+        });
+    } catch (error) {
+        return workflowCompletionFailure(error);
+    }
+}
 
 /** The durable client call a completion's wake makes. */
 export interface WorkflowAgentWakeClient {

@@ -23,7 +23,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
     clientWorkflowAgentChildCreator, createWorkflowAgentNodeHost, sessionLevel, SESSION_MAX_NESTING_LEVEL, WORKFLOW_AGENT_PROMPT_SENDER,
+    workflowAgentPromptSender,
 } from "../../dist/workflow/agent-host.js";
+import { WORKFLOW_SESSION_MESSAGE_MAX_BYTES, workflowSessionMessageBytes } from "../../dist/workflow/session-message-size.js";
 
 const OWNER = { provider: "test", subject: "alice", email: null, displayName: null };
 
@@ -284,4 +286,125 @@ test("review DRR-1: a create that finds the agent session deleted is refused una
         createChild: async () => { throw new Error("connection reset"); },
     });
     await assert.rejects(flaky.spawn(request()), /connection reset/);
+});
+
+test("a prompt larger than a session takes in one message is refused invalid_input at once, and nothing is created", async () => {
+    const message = { clientMessageId: request().clientMessageId, sender: workflowAgentPromptSender("W") };
+    const sized = (bytes, queued = message) => "x".repeat(bytes - workflowSessionMessageBytes("", queued));
+    const { host, created } = hostOver(rows());
+    // A script stage that hands about 85 KB to an agent stage: the agent stage used to wait for its deadline.
+    const refused = await host.spawn(request({ prompt: "x".repeat(85_000) }));
+    assert.equal(refused.refused.code, "invalid_input");
+    assert.match(refused.refused.message, new RegExp(`^The prompt of agent state review is \\d+ bytes, over the ${WORKFLOW_SESSION_MESSAGE_MAX_BYTES}-byte limit `
+        + "of one message to an agent session\\. Nothing was sent\\. Pass large data as an artifact or a fact"));
+    assert.deepEqual(created, []);
+    // 50 KB goes through; a prompt exactly at the limit goes too.
+    assert.deepEqual(await host.spawn(request({ prompt: "x".repeat(50_000) })), { spawned: true });
+    assert.deepEqual(await host.spawn(request({ prompt: sized(WORKFLOW_SESSION_MESSAGE_MAX_BYTES) })), { spawned: true });
+    assert.equal(created.length, 2);
+
+    // A named agent's startup tool is queued with its first prompt: a prompt that fits alone is refused with it.
+    const named = hostOver(rows(), { starter: { name: "starter", tools: ["startup_lookup"], initialRequiredTool: "startup_lookup" } });
+    const task = { source: "agent", name: "starter", package: null, version: null };
+    const withTool = { ...message, requiredTool: "startup_lookup" };
+    assert.equal((await named.host.spawn(request({ task, prompt: sized(WORKFLOW_SESSION_MESSAGE_MAX_BYTES) }))).refused?.code, "invalid_input");
+    assert.deepEqual(named.created, []);
+    assert.deepEqual(await named.host.spawn(request({ task, prompt: sized(WORKFLOW_SESSION_MESSAGE_MAX_BYTES, withTool) })), { spawned: true });
+    assert.equal(named.created[0].initialRequiredTool, "startup_lookup");
+});
+
+test("a named agent's prompt that fits only without its startup tool is sent with its input by reference when the runtime gave that prompt", async () => {
+    const message = { clientMessageId: request().clientMessageId, sender: workflowAgentPromptSender("W") };
+    const withTool = { ...message, requiredTool: "startup_lookup" };
+    const sized = (bytes, queued = message) => "x".repeat(bytes - workflowSessionMessageBytes("", queued));
+    const task = { source: "agent", name: "starter", package: null, version: null };
+    const starter = { starter: { name: "starter", tools: ["startup_lookup"], initialRequiredTool: "startup_lookup" } };
+    const inline = sized(WORKFLOW_SESSION_MESSAGE_MAX_BYTES);
+    assert.ok(workflowSessionMessageBytes(inline, withTool) > WORKFLOW_SESSION_MESSAGE_MAX_BYTES, "inline it fits only without the tool");
+    const byReference = "[SYSTEM: wrapper, input by reference]\n{}";
+
+    const named = hostOver(rows(), starter);
+    assert.deepEqual(await named.host.spawn(request({ task, prompt: inline, promptByReference: byReference })), { spawned: true, inputByReference: true });
+    assert.equal(named.created.length, 1);
+    assert.equal(named.created[0].prompt, byReference);
+    assert.equal(named.created[0].initialRequiredTool, "startup_lookup");
+
+    // An inline prompt that fits with the tool stays inline.
+    const fits = hostOver(rows(), starter);
+    assert.deepEqual(await fits.host.spawn(request({ task, prompt: sized(WORKFLOW_SESSION_MESSAGE_MAX_BYTES, withTool), promptByReference: byReference })),
+        { spawned: true });
+    assert.notEqual(fits.created[0].prompt, byReference);
+
+    // A prompt still too large with its input by reference is refused invalid_input, and nothing is created.
+    const over = hostOver(rows(), starter);
+    const refused = await over.host.spawn(request({ task, prompt: inline, promptByReference: inline }));
+    assert.equal(refused.refused?.code, "invalid_input");
+    assert.match(refused.refused.message, /^The prompt of agent state review, with its input passed by reference, is \d+ bytes, over the /);
+    assert.deepEqual(over.created, []);
+});
+
+test("a retry after the child's first turn, which queues no startup tool, chooses the prompt the first attempt sent", async () => {
+    const message = { clientMessageId: request().clientMessageId, sender: workflowAgentPromptSender("W") };
+    const withTool = { ...message, requiredTool: "startup_lookup" };
+    const sized = (bytes, queued = message) => "x".repeat(bytes - workflowSessionMessageBytes("", queued));
+    const task = { source: "agent", name: "starter", package: null, version: null };
+    const starter = { starter: { name: "starter", tools: ["startup_lookup"], initialRequiredTool: "startup_lookup" } };
+    const inline = sized(WORKFLOW_SESSION_MESSAGE_MAX_BYTES);
+    assert.ok(workflowSessionMessageBytes(inline, withTool) > WORKFLOW_SESSION_MESSAGE_MAX_BYTES, "inline it fits only without the tool");
+    const byReference = "[SYSTEM: wrapper, input by reference]\n{}";
+    const sessions = rows();
+    const { host, created } = hostOver(sessions, starter);
+
+    // The first attempt sends the prompt by reference, with the startup tool, and stops before it records the spawn.
+    assert.deepEqual(await host.spawn(request({ task, prompt: inline, promptByReference: byReference })), { spawned: true, inputByReference: true });
+    // The child takes its first turn; the retry queues no startup tool, and still chooses (and says) the same prompt.
+    sessions["child-1"] = { parentSessionId: "W", turnHigh: 0 };
+    assert.deepEqual(await host.spawn(request({ task, prompt: inline, promptByReference: byReference })), { spawned: true, inputByReference: true });
+    assert.equal(created.length, 2);
+    assert.equal(created[1].prompt, byReference);
+    assert.equal(created[1].initialRequiredTool, undefined);
+});
+
+test("a cycle sent to a continued session whose turn ran is measured without the startup tool it never queues", async () => {
+    const message = { clientMessageId: request().clientMessageId, sender: workflowAgentPromptSender("W") };
+    const withTool = { ...message, requiredTool: "startup_lookup" };
+    const sized = (bytes, queued = message) => "x".repeat(bytes - workflowSessionMessageBytes("", queued));
+    const task = { source: "agent", name: "starter", package: null, version: null };
+    const starter = { starter: { name: "starter", tools: ["startup_lookup"], initialRequiredTool: "startup_lookup" } };
+    const inline = sized(WORKFLOW_SESSION_MESSAGE_MAX_BYTES - 5);
+    assert.ok(workflowSessionMessageBytes(inline, withTool) > WORKFLOW_SESSION_MESSAGE_MAX_BYTES, "inline it fits only without the tool");
+    const fitsByReference = "[SYSTEM: wrapper, input by reference]\n{}";
+    const tooLargeByReference = sized(WORKFLOW_SESSION_MESSAGE_MAX_BYTES + 10);
+
+    for (const promptByReference of [fitsByReference, tooLargeByReference]) {
+        const { host, created } = hostOver(rows({ "child-1": { parentSessionId: "W", turnHigh: 0 } }), starter);
+        assert.deepEqual(await host.spawn(request({ task, prompt: inline, promptByReference, sessionTurnRan: true })), { spawned: true });
+        assert.equal(created.length, 1);
+        assert.equal(created[0].prompt, inline);
+        assert.equal(created[0].initialRequiredTool, undefined);
+    }
+});
+
+test("a prompt that fits as queued is never refused because a startup tool the session no longer queues was counted", async () => {
+    const message = { clientMessageId: request().clientMessageId, sender: workflowAgentPromptSender("W") };
+    const withTool = { ...message, requiredTool: "startup_lookup" };
+    const sized = (bytes, queued = message) => "x".repeat(bytes - workflowSessionMessageBytes("", queued));
+    const task = { source: "agent", name: "starter", package: null, version: null };
+    const starter = { starter: { name: "starter", tools: ["startup_lookup"], initialRequiredTool: "startup_lookup" } };
+    const inline = sized(WORKFLOW_SESSION_MESSAGE_MAX_BYTES - 5);
+    assert.ok(workflowSessionMessageBytes(inline, withTool) > WORKFLOW_SESSION_MESSAGE_MAX_BYTES, "inline it fits only without the tool");
+    const tooLargeByReference = sized(WORKFLOW_SESSION_MESSAGE_MAX_BYTES + 10);
+
+    // A session that already took a turn (no earlier report says so): the tool is counted, nothing fits with it, and the
+    // prompt is measured as queued, without the tool, so it is sent inline. Every later attempt queues no tool either.
+    const turned = hostOver(rows({ "child-1": { parentSessionId: "W", turnHigh: 0 } }), starter);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+        assert.deepEqual(await turned.host.spawn(request({ task, prompt: inline, promptByReference: tooLargeByReference })), { spawned: true });
+        assert.equal(turned.created[attempt].prompt, inline);
+    }
+    // Before the session's first turn the tool is queued, so the same prompt is refused, and nothing is created.
+    const fresh = hostOver(rows(), starter);
+    const refused = await fresh.host.spawn(request({ task, prompt: inline, promptByReference: tooLargeByReference }));
+    assert.equal(refused.refused?.code, "invalid_input");
+    assert.deepEqual(fresh.created, []);
 });

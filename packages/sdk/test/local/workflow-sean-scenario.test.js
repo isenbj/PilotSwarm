@@ -247,7 +247,7 @@ describe("section 1 watch/drain composition on a real worker and Copilot CLI", (
         await scenario({ named: true, grant: [TOOL], required: true }, async ({ start, finish, offers, results, refusals }) => {
             await start();
             await finish();
-            expect(offers.get("drain")).toEqual(["complete_workflow_node", TOOL]);
+            expect(offers.get("drain")).toEqual(["complete_workflow_node", TOOL, "read_workflow_node_input"]);
             expect(refusals).toHaveLength(1);
             expect(refusals[0]).toContain("REQUIRED_TOOLS_NOT_CALLED");
             expect(refusals[0]).toContain(TOOL);
@@ -259,7 +259,7 @@ describe("section 1 watch/drain composition on a real worker and Copilot CLI", (
         await scenario({ named: true }, async ({ start, finish, offers, results }) => {
             await start();
             await finish();
-            expect(offers.get("drain")).toEqual(["complete_workflow_node"]);
+            expect(offers.get("drain")).toEqual(["complete_workflow_node", "read_workflow_node_input"]);
             expect(results.has("drain")).toBe(false);
         });
     });
@@ -268,7 +268,7 @@ describe("section 1 watch/drain composition on a real worker and Copilot CLI", (
         await scenario({}, async ({ start, finish, offers, results }) => {
             await start();
             await finish();
-            expect(offers.get("drain")).toEqual(["complete_workflow_node", TOOL]);
+            expect(offers.get("drain")).toEqual(["complete_workflow_node", TOOL, "read_workflow_node_input"]);
             expect(results.get("drain")).toContain("PKG_A_1.0.0:drain");
         });
     });
@@ -323,7 +323,7 @@ describe("section 1 watch/drain composition on a real worker and Copilot CLI", (
             await finish();
             const laterPoll = await store.readNodeExecution(nodeExecutionIdFor(getStarted().runId, "root", "poll_again", 1));
             expect(JSON.stringify(laterPoll.output)).toContain("PKG_A_1.0.0:poll");
-            expect(offers.get("drain")).toEqual(["complete_workflow_node", TOOL]);
+            expect(offers.get("drain")).toEqual(["complete_workflow_node", TOOL, "read_workflow_node_input"]);
             expect(results.get("drain")).toContain("PKG_A_1.0.0:drain");
         });
     });

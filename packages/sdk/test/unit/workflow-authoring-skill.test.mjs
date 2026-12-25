@@ -10,6 +10,7 @@ import { compileWorkflow } from "../../dist/workflow/compiler.js";
 import { WORKFLOW_ENDED_NOTICE_MAX_BYTES, WORKFLOW_MAX_SEND_PAYLOAD_BYTES } from "../../dist/workflow/runtime.js";
 import { WORKFLOW_JSON_MAX_DEPTH, WORKFLOW_PAYLOAD_MAX_BYTES } from "../../dist/workflow/json.js";
 import { WORKFLOW_CARRY_MAX_BYTES } from "../../dist/workflow/carry.js";
+import { WORKFLOW_SESSION_MESSAGE_MAX_BYTES } from "../../dist/workflow/session-message-size.js";
 import { SCRIPT_NODE_MAX_TOOL_CALLS } from "../../dist/workflow/runner.js";
 import {
     WORKFLOW_AUTHORING_SKILL, WORKFLOW_SESSION_GUIDANCE, WORKFLOW_SKILLS_DIR, WORKFLOW_TEST_MODE_SKILLS_DIR,
@@ -68,7 +69,9 @@ test("the workflow skills load from their own plugin directory, which no worker 
         `| A \`send\` or \`request\` message (the state's input) | ${WORKFLOW_MAX_SEND_PAYLOAD_BYTES / 1024} KiB |`,
         `| A parallel join's output (all branches together) | ${WORKFLOW_PAYLOAD_MAX_BYTES / 1024} KiB |`,
         `| \`carry\` | ${WORKFLOW_CARRY_MAX_BYTES / 1024} KiB |`, `| JSON nesting, anywhere | ${WORKFLOW_JSON_MAX_DEPTH} levels |`,
-        `| Tool calls in one script visit (a live run) | ${SCRIPT_NODE_MAX_TOOL_CALLS} |`]) {
+        `| Tool calls in one script visit (a live run) | ${SCRIPT_NODE_MAX_TOOL_CALLS} |`,
+        `| ${WORKFLOW_SESSION_MESSAGE_MAX_BYTES / 1024} KiB (${WORKFLOW_SESSION_MESSAGE_MAX_BYTES.toLocaleString("en-US")} bytes) | the state fails \`invalid_input\` at once`,
+        "## Agent step input: a large input is passed by reference", "`read_workflow_node_input`"]) {
         assert.ok(limits.prompt.includes(phrase), `workflow-limits covers: ${phrase}`);
     }
     // A child's end notice gives its values next to its fields (a model checked status "succeeded"); the values are pinned

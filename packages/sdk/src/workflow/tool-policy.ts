@@ -194,7 +194,7 @@ const controls = new Set([
     "decide",
     // Review PRW-T1: a Workflow's tool and script states never edit definitions, answer a Workflow's request or complete a
     // Workflow agent state through the parent's grant.
-    "workflow_definition", "respond_session_request", "complete_workflow_node",
+    "workflow_definition", "respond_session_request", "complete_workflow_node", "read_workflow_node_input",
     // A Workflow messages sessions through its own send and request states, never as its parent.
     "send_session_message", "reply_session_message",
     // Review DS2-002: the same controls under the names the bundled PilotSwarm MCP server (packages/app/mcp) and the
@@ -223,6 +223,25 @@ export function isWorkflowControlTool(name: string): boolean {
     const leaf = name.split(/[/.]/).pop() ?? name;
     return controls.has(name) || controls.has(leaf)
         || /^(?:session[._])?(?:factory|schedule)[._]/.test(leaf);
+}
+
+/**
+ * The tools that come with a shell tool. A shell command still running after its wait goes to the background, and the
+ * CLI tells the model to read, stop or list it with these. Without them a state that lists only `powershell` waits in an
+ * open turn until the turn cap. They act only on shells the session itself started, so they grant nothing new.
+ */
+export const WORKFLOW_SHELL_COMPANION_TOOLS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+    powershell: Object.freeze(["read_powershell", "stop_powershell", "list_powershell"]),
+    bash: Object.freeze(["read_bash", "stop_bash", "list_bash"]),
+});
+
+/** `names` with the companion tools of every shell tool it names, each name once, in their first order. */
+export function withShellCompanionTools(names: readonly string[]): string[] {
+    const out = new Set(names);
+    for (const name of names) {
+        if (Object.hasOwn(WORKFLOW_SHELL_COMPANION_TOOLS, name)) for (const companion of WORKFLOW_SHELL_COMPANION_TOOLS[name]) out.add(companion);
+    }
+    return [...out];
 }
 
 /** The seven canvas tools. Agent steps get them as system tools, so agent-step grants never carry them. */

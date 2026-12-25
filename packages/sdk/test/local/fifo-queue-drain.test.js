@@ -18,6 +18,9 @@ import { PilotSwarmSession } from "../../src/client.ts";
 import { PROVIDER_BUDGET_WAKE_PROMPT } from "../../src/provider-budgets.ts";
 import { wakeProviderPausedSessions } from "../../src/provider-wake.ts";
 import { CHILD_UPDATE_BATCH_MS, FIFO_BUCKET_COUNT, MAX_BUCKET_BYTES, MAX_FIFO_ITEM_BYTES, NON_BLOCKING_TIMER_MS } from "../../src/orchestration/state.ts";
+import { WORKFLOW_SESSION_MESSAGE_MAX_BYTES, workflowSessionMessageBytes } from "../../src/workflow/session-message-size.ts";
+import { workflowAgentPromptSender } from "../../src/workflow/agent-host.ts";
+import { workflowRuntimeSender } from "../../src/workflow/parent-messages.ts";
 
 // The real runtime fails the whole orchestration on a KV value above this many
 // UTF-8 bytes; the fake context below enforces the same limit.
@@ -1683,4 +1686,45 @@ describe("issue 192 stress finding review: deferred child lookups never leave a 
         expect(h.runtime.state.subAgents.map(a => [a.sessionId, a.status])).toEqual([["child-0", "idle"]]);
         expect(h.runtime.state.deferredChildProbes).toEqual([]);
     });
+});
+
+describe("a Workflow measures its message to a session as the drain does", () => {
+    // An agent state's prompt (with and without a named agent's startup tool) and a request, as the Workflow queues them.
+    const cases = [
+        ["an agent state's prompt", { clientMessageId: "workflow:W:run:agent:nx-1", sender: workflowAgentPromptSender("W") }],
+        ["a named agent's first prompt", { clientMessageId: "workflow:W:run:agent:nx-2", sender: workflowAgentPromptSender("W"), requiredTool: "startup_lookup" }],
+        ["a request", { clientMessageId: "workflow:W:run:request:nx-3", sender: workflowRuntimeSender("request") }],
+    ];
+    // Escapes, quotes and three-byte characters grow when the item is stored as JSON; the measure counts them as stored.
+    const prompt = (message, bytes) => {
+        const head = "[SYSTEM: \"wrapper\"]\n{\"note\":\"\\u003c \u20ac\"}\n";
+        return head + "x".repeat(bytes - workflowSessionMessageBytes(head, message));
+    };
+    const queued = (message, text) => ({
+        prompt: text, clientMessageIds: [message.clientMessageId], sender: message.sender,
+        ...(message.requiredTool ? { requiredTool: message.requiredTool } : {}),
+    });
+
+    it("the Workflow's limit is the queue's item limit", () => {
+        expect(WORKFLOW_SESSION_MESSAGE_MAX_BYTES).toBe(MAX_FIFO_ITEM_BYTES);
+    });
+
+    for (const [label, message] of cases) {
+        it(`${label} at the limit is queued; one byte more is refused as too large`, () => {
+            const fits = prompt(message, WORKFLOW_SESSION_MESSAGE_MAX_BYTES);
+            expect(workflowSessionMessageBytes(fits, message)).toBe(WORKFLOW_SESSION_MESSAGE_MAX_BYTES);
+            const h = harness();
+            h.messages.push(queued(message, fits));
+            h.drive(drain(h.runtime));
+            expect(h.fifo().map(x => x.prompt)).toEqual([fits]);
+            expect(h.events().filter(e => e.eventType === "session.fifo_overflow")).toEqual([]);
+
+            const over = prompt(message, WORKFLOW_SESSION_MESSAGE_MAX_BYTES + 1);
+            const refused = harness();
+            refused.messages.push(queued(message, over));
+            refused.drive(drain(refused.runtime));
+            expect(refused.fifo()).toEqual([]);
+            expect(refused.events().filter(e => e.eventType === "session.fifo_overflow").map(e => e.data.reasons)).toEqual([["too-large"]]);
+        });
+    }
 });
