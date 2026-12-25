@@ -6677,6 +6677,15 @@ export function registerActivities(
             }
             return finalTurnResult;
         } catch (err: any) {
+            if (err instanceof BoundAgentPackageUnavailableError && err.retryable) {
+                // Not a non-retryable error: right after a worker (re)starts, its host may not have installed the
+                // package yet. The orchestration's bounded retry (MAX_RETRIES, with backoff) tries again before the
+                // session fails.
+                const message = err.message || String(err);
+                activityCtx.traceInfo(`[runTurn] bound agent package unavailable, retryable: ${message}`);
+                finalTurnResult = withIntakeWitness({ type: "error", message } as TurnResult);
+                return finalTurnResult;
+            }
             if (err instanceof PackageToolBindingError || err instanceof BoundAgentPackageUnavailableError) {
                 const message = err.message || String(err);
                 activityCtx.traceInfo(`[runTurn] deterministic package-tool binding failure: ${message}`);

@@ -366,10 +366,20 @@ export class PackageToolBindingError extends Error {
     }
 }
 
+/**
+ * The agent package (or deployment agent) a session is bound to is not served by this worker now. Usually transient
+ * (`retryable`): a worker that just started, or whose host has not installed its packages again yet, serves it moments
+ * later, so the turn is retried a bounded number of times before the session fails. A binding that can never resolve
+ * (a deployment agent bound to a package id) is not retryable.
+ */
 export class BoundAgentPackageUnavailableError extends Error {
     readonly code = "BOUND_AGENT_PACKAGE_UNAVAILABLE";
 
-    constructor(readonly packageId: string, message = `The bound agent package "${packageId}" is no longer available to this session.`) {
+    constructor(
+        readonly packageId: string,
+        message = `The bound agent package "${packageId}" is no longer available to this session.`,
+        readonly retryable = true,
+    ) {
         super(message);
         this.name = "BoundAgentPackageUnavailableError";
     }
@@ -561,6 +571,7 @@ function resolveBoundAgentCopy(
             throw new BoundAgentPackageUnavailableError(
                 `deployment:${config.boundAgentName ?? ""}`,
                 `The bound deployment agent "${config.boundAgentName ?? ""}" is no longer available or has a conflicting package binding.`,
+                !config.boundAgentPackageId,
             );
         }
         return deployment;
