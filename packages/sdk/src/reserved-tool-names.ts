@@ -91,16 +91,18 @@ const SESSION_ATTACHED_TOOL_NAMES = [
 /**
  * Workflow turn tools (ManagedSession.subAgentToolDefs):
  * respond_session_request on every turn of session orchestration 1.0.83 (a
- * workflow request turn), complete_workflow_node for an agent state's own
- * child. Reserved whatever a session declares, for the reason above: not
- * every turn declares them (a frozen version's turn declares neither, and
- * only an agent state's child declares complete_workflow_node), so a package
- * or capability tool of either name would otherwise pass validation and then
- * be declared twice beside the platform's on such a turn. The names equal
- * RESPOND_SESSION_REQUEST_TOOL and COMPLETE_WORKFLOW_NODE_TOOL (a unit test
+ * workflow request turn), complete_workflow_node, read_workflow_node_input and
+ * child_workflows for an agent state's own child. Reserved whatever a session
+ * declares, for the reason above: not every turn declares them (a frozen
+ * version's turn declares neither, and only an agent state's child declares
+ * complete_workflow_node), so a package or capability tool of either name
+ * would otherwise pass validation and then be declared twice beside the
+ * platform's on such a turn. The names equal RESPOND_SESSION_REQUEST_TOOL,
+ * COMPLETE_WORKFLOW_NODE_TOOL and READ_WORKFLOW_NODE_INPUT_TOOL (a unit test
  * keeps them equal; their modules are not imported here).
  */
-export const WORKFLOW_TURN_TOOL_NAMES = ["respond_session_request", "complete_workflow_node", "child_workflows"] as const;
+export const WORKFLOW_TURN_TOOL_NAMES = ["respond_session_request", "complete_workflow_node", "read_workflow_node_input",
+    "child_workflows"] as const;
 
 /**
  * The Workflow tools a turn always has handlers for, declared or not: spawn_workflow is no longer declared (its handler

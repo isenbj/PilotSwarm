@@ -50,7 +50,9 @@ import {
 import { canonicalJson } from "../../src/workflow/json.ts";
 import { controlWorkflowRun, createWorkflow, recoverWorkflowRun } from "../../src/workflow/service.ts";
 import { readWorkflowView } from "../../src/workflow/tools.ts";
-import { completeWorkflowNodeFromTool, COMPLETE_WORKFLOW_NODE_TOOL } from "../../src/workflow/agent-node-service.ts";
+import {
+    completeWorkflowNodeFromTool, COMPLETE_WORKFLOW_NODE_TOOL, READ_WORKFLOW_NODE_INPUT_TOOL, readWorkflowNodeInputFromTool, workflowAgentInputReference,
+} from "../../src/workflow/agent-node-service.ts";
 import {
     branchScopeId, describeWorkflowState, endWorkflowRunAgents, registerWorkflow, sessionQueueTransport, WORKFLOW_OWED_AGENT_PAGE,
     WORKFLOW_CONTROLLER_VERSION, workflowAgentChildSessionId, workflowAgentClientMessageId, workflowLiveControllerInstanceId,
@@ -1253,30 +1255,42 @@ describe("workflow agent states: the controller", () => {
         }
     });
 
-    it("a prompt larger than a session takes fails the state invalid_input at once, before any child is created", { timeout: TIMEOUT }, async () => {
+    it("an input too large for one message to a session is passed by reference; the agent reads it and completes", { timeout: TIMEOUT }, async () => {
         const h = await harness(getEnv());
         try {
-            // About 85 KB handed to an agent state, which used to wait for its deadline (here an hour).
+            // About 85 KB handed to an agent state, which once waited for its deadline.
             const yaml = AGENT_YAML().replace('initialInput: { head: "abc" }',
                 'inputs: { schema: { type: object, required: [head], properties: { head: { type: string } } } }\ninitialInput: { head: "${inputs.head}" }');
             const parent = randomUUID();
             await h.catalog.createSession(parent, {});
+            const head = "x<y>[z]\\".repeat(10_625);
             const created = await createWorkflow(h.host, {
                 workflowSessionId: randomUUID(), parentSessionId: parent, yaml, actor: ACTOR, operationId: "start",
-                start: { inputs: { head: "x".repeat(85_000) } },
+                start: { inputs: { head } },
             });
             expect(created.receipt.valid, JSON.stringify(created.receipt.diagnostics)).toBe(true);
             const runId = created.receipt.run.runId;
-            const startedAt = Date.now();
-            expect(await ended(h, runId)).toMatchObject({ status: "failed", terminalNodeId: "failed" });
-            expect(Date.now() - startedAt).toBeLessThan(testTime.ms(30_000));
-            const review = (await h.store.listNodeExecutions(runId)).find(node => node.nodeId === "review");
-            expect(review).toMatchObject({ outcome: "invalid_input", resultKind: "runtime_error", winner: "controller",
-                error: { code: "invalid_input", details: { limit: 61_440 } } });
-            expect(review.error.details.bytes).toBeGreaterThan(85_000);
-            expect(review.error.message).toMatch(/^The prompt of agent state review is \d+ bytes, over the 61440-byte limit of one message to an agent session\. Nothing was sent\./);
-            expect(h.spawns).toEqual([]);
-            expect(await h.client.getStatus(`session-${workflowAgentChildSessionId(review.nodeExecutionId)}`)).toMatchObject({ status: "NotFound" });
+            const [spawn] = await until(async () => (h.spawns.length > 0 ? h.spawns : null), "the agent state's child");
+            expect(Buffer.byteLength(spawn.prompt, "utf8")).toBeLessThanOrEqual(61_440);
+            const [system, json] = spawn.prompt.split("\n");
+            const reference = workflowAgentInputReference(spawn.nodeExecutionId, { head });
+            expect(JSON.parse(json).input).toEqual({ inputByReference: reference });
+            expect(system).toContain(`${READ_WORKFLOW_NODE_INPUT_TOOL} tool (node_execution_id ${spawn.nodeExecutionId};`);
+            // The child reads its input back with the tool, page by page; another session cannot.
+            let text = "";
+            for (let offset = 0; offset !== null;) {
+                const page = JSON.parse(await readWorkflowNodeInputFromTool({ node_execution_id: spawn.nodeExecutionId, offset },
+                    { callerSessionId: spawn.childSessionId, store: h.store }));
+                expect(page).toMatchObject({ ok: true, bytes: reference.bytes, sha256: reference.sha256 });
+                text += page.text;
+                offset = page.nextOffset;
+            }
+            expect(JSON.parse(text)).toEqual({ head });
+            expect(JSON.parse(await readWorkflowNodeInputFromTool({ node_execution_id: spawn.nodeExecutionId },
+                { callerSessionId: randomUUID(), store: h.store }))).toMatchObject({ ok: false, error: { code: "AGENT_NODE_NOT_FOUND" } });
+            expect(await completeAs(h, spawn.childSessionId, { outcome: "accepted", output: { verdict: "ok" }, operation_id: "op-1" }))
+                .toMatchObject({ ok: true });
+            expect(await ended(h, runId)).toMatchObject({ status: "completed", terminalNodeId: "done" });
         } finally {
             await h.stop();
         }

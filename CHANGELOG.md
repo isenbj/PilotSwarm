@@ -59,8 +59,23 @@ waited for its deadline. Now the Workflow measures every message before it
 queues it: an agent step's prompt, a `send` and a `request` that are too large
 fail the step with `invalid_input`, naming the size and the limit, and nothing
 is sent. A notice to the parent session that is too large is recorded as a
-failed notice. Keep an agent step's input under about 50 KB, and pass large
-data by artifact or fact key (`workflow-limits`).
+failed notice. An agent step's input that does not fit is passed by reference
+instead (below); pass large data by artifact or fact key (`workflow-limits`).
+
+### A Workflow agent step's large input is passed by reference
+
+An agent step got its input only inside its prompt, so a state input that
+made the prompt larger than one session message (61,440 bytes) failed the
+step with `invalid_input`, although a state's input may be 256 KiB. Now such
+an input is passed by reference: the prompt's `input` is
+`{ inputByReference: { nodeExecutionId, bytes, sha256, tool } }`, and the
+step's session has a new read-only tool, `read_workflow_node_input`, that
+returns the input of its own step as canonical JSON text in pages of at most
+30,000 characters, with the text's bytes and sha256. The tool is kept under a
+step's `tools:` limit, like `complete_workflow_node`, and the
+`workflow.agent_spawned` event says when an input was passed by reference.
+Only a prompt still over the limit without its input fails `invalid_input`.
+A package or capability tool may no longer be named `read_workflow_node_input`.
 
 ### Sub-agents can call their MCP servers again
 

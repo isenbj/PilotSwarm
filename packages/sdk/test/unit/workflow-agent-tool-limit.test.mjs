@@ -4,7 +4,7 @@
  *   refuses anything else in words. The IR has `tools` only when it is set (`[]` for none), and a stored IR keeps it.
  * - The graph (describeWorkflowStates) says the limit, so the portal show it.
  * - A session in the subtree of a state that limits its tools is offered only those (the Copilot session's
- *   availableTools); the state's own session also keeps complete_workflow_node; another session is offered every tool. A
+ *   availableTools); the state's own session also keeps complete_workflow_node and read_workflow_node_input; another session is offered every tool. A
  *   change of the limit is a new binding (the handle is made again). PilotSwarm's own tools (the SDK `tools`) are cut to the
  *   limit by the session manager: the CLI's availableTools does not cut them (Copilot CLI 1.0.83). The real CLI case is
  *   test/local/workflow-agent-native-always-on.test.js.
@@ -90,16 +90,16 @@ test("the graph says the limit, so the portal and the terminal show it", () => {
     assert.equal(Object.hasOwn(new Map(describeWorkflowStates(compile(undefined).ir).map(state => [state.id, state])).get("analyze"), "tools"), false);
 });
 
-test("the allowlist: the limit, with complete_workflow_node for the state's own session; none without a limit; in the binding", () => {
+test("the allowlist: the limit, with complete_workflow_node and read_workflow_node_input for the state's own session; none without a limit; in the binding", () => {
     assert.equal(workflowAgentToolAllowlist({}), null);
     assert.equal(workflowAgentToolAllowlist({ workflowAgentChild: true }), null);
     assert.deepEqual(workflowAgentToolAllowlist({ workflowToolLimit: [] }), []);
-    assert.deepEqual(workflowAgentToolAllowlist({ workflowToolLimit: [], workflowAgentChild: true }), ["complete_workflow_node"]);
+    assert.deepEqual(workflowAgentToolAllowlist({ workflowToolLimit: [], workflowAgentChild: true }), ["complete_workflow_node", "read_workflow_node_input"]);
     assert.deepEqual(workflowAgentToolAllowlist({ workflowToolLimit: ["web_fetch", "read_facts"], workflowAgentChild: true }),
-        ["complete_workflow_node", "read_facts", "web_fetch"]);
+        ["complete_workflow_node", "read_facts", "read_workflow_node_input", "web_fetch"]);
     // A listed shell tool brings the tools that read, stop and list its background commands.
     assert.deepEqual(workflowAgentToolAllowlist({ workflowToolLimit: ["powershell", "view"], workflowAgentChild: true }),
-        ["complete_workflow_node", "list_powershell", "powershell", "read_powershell", "stop_powershell", "view"]);
+        ["complete_workflow_node", "list_powershell", "powershell", "read_powershell", "read_workflow_node_input", "stop_powershell", "view"]);
     assert.deepEqual(workflowAgentToolAllowlist({ workflowToolLimit: ["bash", "read_bash"] }), ["bash", "list_bash", "read_bash", "stop_bash"]);
     assert.deepEqual(workflowAgentToolAllowlist({ workflowToolLimit: ["read_powershell"] }), ["read_powershell"], "a companion alone grants no shell");
     const parts = { capabilityFingerprint: 1, baseAgentPolicy: null, sdkSkillDirectories: [], boundAgentName: null, boundAgentSource: null, boundAgentCopy: null,
@@ -146,13 +146,13 @@ function managerFixture(t) {
     return { manager, configs };
 }
 
-test("a session under a limit is offered only its tools; the state's session keeps complete_workflow_node; another session every tool", async (t) => {
+test("a session under a limit is offered only its tools; the state's session keeps complete_workflow_node and read_workflow_node_input; another session every tool", async (t) => {
     const { manager, configs } = managerFixture(t);
     const declared = config => config.tools.map(tool => tool.name).sort();
     await manager.getOrCreate("node-owner", { toolNames: [], workflowInsideWorkflow: true, workflowAgentChild: true, workflowToolLimit: [] }, { turnIndex: 0 });
-    assert.deepEqual(configs.at(-1).availableTools, ["complete_workflow_node"]);
+    assert.deepEqual(configs.at(-1).availableTools, ["complete_workflow_node", "read_workflow_node_input"]);
     // The CLI's availableTools does not cut PilotSwarm's tools, so they are cut in the declaration too.
-    assert.deepEqual(declared(configs.at(-1)), ["complete_workflow_node"]);
+    assert.deepEqual(declared(configs.at(-1)), ["complete_workflow_node", "read_workflow_node_input"]);
     await manager.getOrCreate("sub-agent", { toolNames: [], workflowInsideWorkflow: true, workflowToolLimit: ["read_facts", "spawn_agent"] }, { turnIndex: 0 });
     assert.deepEqual(configs.at(-1).availableTools, ["read_facts", "spawn_agent"]);
     assert.deepEqual(declared(configs.at(-1)), ["read_facts", "spawn_agent"]);

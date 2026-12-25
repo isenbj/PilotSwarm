@@ -1,7 +1,7 @@
 import type { PermissionRequestResult } from "@github/copilot-sdk";
 import { resolveEffectiveSpawnOwner } from "../cms.js";
 import type { SessionOwnerInfo } from "../types.js";
-import { COMPLETE_WORKFLOW_NODE_TOOL } from "./agent-node-service.js";
+import { COMPLETE_WORKFLOW_NODE_TOOL, READ_WORKFLOW_NODE_INPUT_TOOL } from "./agent-node-service.js";
 import { boundedCanonicalJson, canonicalJson, previewJson, sha256Hex, WorkflowJsonError } from "./json.js";
 import { redactThenClip } from "./redact.js";
 import { matchTestFixture, storedTestFixtures, toolCallResultOf, WORKFLOW_TEST_POLL_MS, workflowTestNoticePrompt } from "./test-mode.js";
@@ -38,8 +38,11 @@ import { ACTIVE_RUN_STATUSES, WorkflowStoreError, type WorkflowLineage, type Wor
  * or the run ended is refused, and nothing runs.
  */
 
-/** The tools a session under a real-agent test calls as in a live run: the state's completion, and ask_user's refusal (R14). */
-export const WORKFLOW_TEST_AGENT_UNINTERCEPTED_TOOLS: readonly string[] = [COMPLETE_WORKFLOW_NODE_TOOL, "ask_user"];
+/**
+ * The tools a session under a real-agent test calls as in a live run: the state's completion, the read of its own input when
+ * passed by reference (nothing outside the run), and ask_user's refusal (R14).
+ */
+export const WORKFLOW_TEST_AGENT_UNINTERCEPTED_TOOLS: readonly string[] = [COMPLETE_WORKFLOW_NODE_TOOL, READ_WORKFLOW_NODE_INPUT_TOOL, "ask_user"];
 /** How long an intercepted tool call of a real agent waits for the parent's answer by default (milliseconds). */
 export const WORKFLOW_TEST_AGENT_TOOL_WAIT_MS = 180_000;
 /** Why a turn under a real-agent test refuses an MCP tool (workflowTestPermission). */

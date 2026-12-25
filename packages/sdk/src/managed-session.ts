@@ -44,7 +44,8 @@ import { workflowTestModeFromEnv } from "./workflow/test-mode-switch.js";
 import { ENABLE_WORKFLOWS_TOOL, ENABLE_WORKFLOWS_TOOL_SPEC, type WorkflowContextMode } from "./workflow/guidance.js";
 import { WORKFLOW_DEFINITION_TOOL, workflowDefinitionToolSpec } from "./workflow/definition-tool.js";
 import { RESPOND_SESSION_REQUEST_TOOL, RESPOND_SESSION_REQUEST_TOOL_SPEC, workflowRespondFailure } from "./workflow/request-service.js";
-import { COMPLETE_WORKFLOW_NODE_TOOL, COMPLETE_WORKFLOW_NODE_TOOL_SPEC, workflowCompletionFailure } from "./workflow/agent-node-service.js";
+import { COMPLETE_WORKFLOW_NODE_TOOL, COMPLETE_WORKFLOW_NODE_TOOL_SPEC, READ_WORKFLOW_NODE_INPUT_TOOL, READ_WORKFLOW_NODE_INPUT_TOOL_SPEC,
+    workflowCompletionFailure } from "./workflow/agent-node-service.js";
 import { sanitizeWorkflowErrorText } from "./workflow/failure.js";
 import { answerAsksParent, turnAskedForAnswer, turnScheduleEffect, workflowAgentReminderText } from "./workflow/agent-reminder.js";
 import { WORKFLOW_ASK_USER_REFUSAL, workflowDefinitionToolsRefusal } from "./workflow/input-policy.js";
@@ -1753,6 +1754,7 @@ export class ManagedSession {
         const completeWorkflowNodeTools = opts?.workflowAgentChild === true
             ? [
                 defineTool(COMPLETE_WORKFLOW_NODE_TOOL, { ...COMPLETE_WORKFLOW_NODE_TOOL_SPEC, handler: async () => "stub" }),
+                defineTool(READ_WORKFLOW_NODE_INPUT_TOOL, { ...READ_WORKFLOW_NODE_INPUT_TOOL_SPEC, handler: async () => "stub" }),
                 defineTool(WORKFLOW_CHILD_WORKFLOWS_TOOL, { ...CHILD_WORKFLOWS_TOOL_SPEC, handler: async () => "stub" }),
             ] : [];
         // A1 (Workflow Simplified, spec 14): a session inside a Workflow is declared no definition tools; A5: every other
@@ -4028,6 +4030,18 @@ export class ManagedSession {
                         // Adversarial review R2-RT-3: a failure of the bridge is the tool's coded answer, never the error's own text.
                         try {
                             return await controlBridge.completeWorkflowNode(args ?? {});
+                        } catch (error) {
+                            return workflowCompletionFailure(error);
+                        }
+                    },
+                }),
+                defineTool(READ_WORKFLOW_NODE_INPUT_TOOL, {
+                    ...READ_WORKFLOW_NODE_INPUT_TOOL_SPEC,
+                    handler: async (args: Record<string, unknown>) => {
+                        if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary(READ_WORKFLOW_NODE_INPUT_TOOL);
+                        if (!controlBridge?.readWorkflowNodeInput) return `Error: ${READ_WORKFLOW_NODE_INPUT_TOOL} is not available in this session.`;
+                        try {
+                            return await controlBridge.readWorkflowNodeInput(args ?? {});
                         } catch (error) {
                             return workflowCompletionFailure(error);
                         }

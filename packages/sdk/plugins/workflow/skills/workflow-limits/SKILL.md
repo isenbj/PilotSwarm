@@ -23,7 +23,7 @@ fact and pass its key.
 | `{ carry, result }` that a carry state passes on | 256 KiB | the receiving state fails `invalid_input` |
 | JSON nesting, anywhere | 64 levels | refused |
 | A `send` or `request` message (the state's input) | 16 KiB | the state fails `invalid_input` |
-| One message to an agent session: an agent state's prompt (input, schemas, task and the Workflow's own words), a `send` or `request` as queued | 60 KiB (61,440 bytes) | the state fails `invalid_input` at once, naming the size; nothing is sent |
+| One message to an agent session: an agent state's prompt (schemas, task, the Workflow's own words and the input, which is passed by reference when it does not fit), a `send` or `request` as queued | 60 KiB (61,440 bytes) | the state fails `invalid_input` at once, naming the size; nothing is sent |
 | `correlate` | 4 KiB | the state fails `invalid_input` |
 | A request's response or decline | 16 KiB | `RESPONSE_INVALID` |
 | Typed input (`send_workflow_input`); for a list receive, its `{ contract, from, payload }` too | 256 KiB | refused |
@@ -53,14 +53,19 @@ reaches a join, a message or the run's output with no mapping in between.
 A single child whose whole output is the run's output fits: no mapping is
 needed there.
 
-## Agent step input: keep it under about 50 KB
+## Agent step input: a large input is passed by reference
 
-A state's input may be 256 KiB, but an agent step gets its input inside one
-message to its session, and a session takes at most 60 KiB in one message.
-Escaped characters count as stored (`<`, `>`, `[`, `]` and `\` grow), and the
-schemas and task are in the same message. Keep an agent step's input under
-about 50 KB: map only the fields it needs, and put large data (logs, diffs,
-reports) in an artifact or a fact and pass its key for the agent to read.
+A state's input may be 256 KiB, but an agent step's prompt goes to its session
+in one message, and a session takes at most 60 KiB in one message. Escaped
+characters count as stored (`<`, `>`, `[`, `]` and `\` grow). When the prompt
+with the input would be larger, the input is passed by reference: the prompt's
+`input` is `{ inputByReference: { nodeExecutionId, bytes, sha256, tool } }`,
+and the agent reads the input with `read_workflow_node_input`, in pages of at
+most 30,000 characters. Each page is a tool call, so map only the fields the
+step needs, and put large data (logs, diffs, reports) in an artifact or a fact
+and pass its key for the agent to read. The schemas and task are always in the
+prompt: when the prompt is still over 60 KiB without the input, the state
+fails `invalid_input`.
 
 ## Session and Workflow depth (max level 2)
 

@@ -97,7 +97,7 @@ import { spawnWorkflowFromTool } from "./workflow/spawn.js";
 import { childWorkflowsFromTool, readWorkflowFromTool, sendWorkflowInputFromTool, updateWorkflowFromTool, workflowToolErrorPayload, type WorkflowToolHost } from "./workflow/tools.js";
 import { WORKFLOW_UPDATE_DATA_LINE, isWorkflowRuntimeSender, parseWorkflowUpdateHeader, workflowRuntimeSender } from "./workflow/parent-messages.js";
 import { respondSessionRequestFromTool, WorkflowResponseWakeDispatcher, workflowRespondFailure } from "./workflow/request-service.js";
-import { completeWorkflowNodeFromTool, WORKFLOW_AGENT_CYCLE_MEMORY_WORDS, WORKFLOW_AGENT_REPLY_SETTLE, workflowAgentCycleMemoryLostPrompt,
+import { completeWorkflowNodeFromTool, readWorkflowNodeInputFromTool, WORKFLOW_AGENT_CYCLE_MEMORY_WORDS, WORKFLOW_AGENT_REPLY_SETTLE, workflowAgentCycleMemoryLostPrompt,
     workflowCompletionFailure } from "./workflow/agent-node-service.js";
 import { keepWorkflowBaseInstructions, sdkSystemPromptEchoContent, workflowBaseInstructionsRef, workflowBaseInstructionsText } from "./workflow/base-instructions.js";
 import { publishedScheduleActive } from "./workflow/agent-reminder.js";
@@ -4066,6 +4066,13 @@ export function registerActivities(
                         visitDecided: storedTurnVisitDecided,
                         // A continued session's turn completes only the visit whose prompt it received (RT-3); a turn with none
                         // (null) completes none (D1).
+                        ...(workflowTurnVisit ? { turnVisit: workflowTurnVisit.nodeExecutionId } : {}) });
+                },
+                /** read_workflow_node_input: the calling session is the host-stamped child of the state whose input it reads. */
+                readWorkflowNodeInput: async (args: Record<string, unknown>) => {
+                    let host: Awaited<ReturnType<typeof workflowBridgeHost>>;
+                    try { host = await workflowBridgeHost(); } catch (error) { return workflowCompletionFailure(error); }
+                    return readWorkflowNodeInputFromTool(args, { callerSessionId: input.sessionId, store: host.store,
                         ...(workflowTurnVisit ? { turnVisit: workflowTurnVisit.nodeExecutionId } : {}) });
                 },
                 childWorkflows: async (args: Record<string, unknown>) => {

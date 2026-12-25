@@ -424,6 +424,8 @@ export interface TurnOptions {
          *. Returns JSON.
          */
         completeWorkflowNode?(args: Record<string, unknown>): Promise<string>;
+        /** Workflow agent states: read the input of the workflow state this session runs, in pages (read_workflow_node_input). */
+        readWorkflowNodeInput?(args: Record<string, unknown>): Promise<string>;
         /** Direct agent step only: list, read, stop, or cancel child Workflows owned by this step's Workflow. */
         childWorkflows?(args: Record<string, unknown>): Promise<string>;
         /**

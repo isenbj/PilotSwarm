@@ -68,6 +68,7 @@ import type { WorkflowScriptInvocation } from "./types.js";
 import { WORKFLOW_CONTEXT_STUB, WORKFLOW_SKILLS_DIR, WORKFLOW_TEST_MODE_SKILLS_DIR, withWorkflowSkillsListed, workflowAwareSchedulingTool, workflowSessionGuidance, type WorkflowContextMode } from "./workflow/guidance.js";
 import { workflowTestModeFromEnv } from "./workflow/test-mode-switch.js";
 import { WORKFLOW_AGENT_COMPLETION_TOOL } from "./workflow/compiler.js";
+import { READ_WORKFLOW_NODE_INPUT_TOOL } from "./workflow/agent-node-service.js";
 import { workflowDefinitionMcpPermission, workflowDefinitionMcpToolFilters } from "./workflow/input-policy.js";
 import { createGraphTools } from "./graph-tools.js";
 import { createInspectTools, NO_VIEWER, type InspectViewer } from "./inspect-tools.js";
@@ -672,12 +673,13 @@ export interface WorkspaceFingerprintPart {
 /**
  * FU-17: the only tools a session in the subtree of an agent state that limits its tools is offered (the Copilot session's
  * availableTools): the state's list with the companion tools of a listed shell tool (withShellCompanionTools), and for
- * the state's own session complete_workflow_node; null when no state limits it.
+ * the state's own session complete_workflow_node and read_workflow_node_input (its input, when passed by reference); null when
+ * no state limits it.
  */
 export function workflowAgentToolAllowlist(config: { workflowToolLimit?: string[]; workflowAgentChild?: boolean }): string[] | null {
     if (!Array.isArray(config.workflowToolLimit)) return null;
     return [...new Set([...withShellCompanionTools(config.workflowToolLimit),
-        ...(config.workflowAgentChild === true ? [WORKFLOW_AGENT_COMPLETION_TOOL] : [])])].sort();
+        ...(config.workflowAgentChild === true ? [WORKFLOW_AGENT_COMPLETION_TOOL, READ_WORKFLOW_NODE_INPUT_TOOL] : [])])].sort();
 }
 
 /**

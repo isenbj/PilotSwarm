@@ -34,8 +34,10 @@ import { workflowSessionMessageTooLarge } from "./session-message-size.js";
  * - gets one first prompt, the host-generated wrapper, sent as the
  *   workflow (never as a human), with the state's stable client message id;
  *   a prompt larger than a session takes in one message
- *   (WORKFLOW_SESSION_MESSAGE_MAX_BYTES) is refused invalid_input, and
- *   nothing is created.
+ *   (WORKFLOW_SESSION_MESSAGE_MAX_BYTES) as queued, with a named agent's
+ *   startup tool, is replaced by the request's prompt with the input passed
+ *   by reference when there is one and it fits; otherwise it is refused
+ *   invalid_input, and nothing is created.
  *
  * A repeated spawn of the same node execution names the same session (its
  * id is derived from the node execution) and sends the same client message
@@ -223,6 +225,7 @@ export function createWorkflowAgentNodeHost(deps: WorkflowAgentHostDeps): Workfl
                 prompt: request.prompt, clientMessageId: request.clientMessageId,
                 sender: workflowAgentPromptSender(request.workflowSessionId),
             };
+            let startupTool: string | undefined;
             if (request.task.source === "agent") {
                 const task = request.task;
                 const pinnedRevision = task.packageId !== undefined && task.revision !== undefined;
@@ -263,18 +266,36 @@ export function createWorkflowAgentNodeHost(deps: WorkflowAgentHostDeps): Workfl
                 spec.toolNames = pinnedRevision ? [] : definition.tools ?? [];
                 if (definition.title) spec.title = `${definition.title} (workflow node: ${request.stateId})`;
                 if (definition.initialRequiredTool) {
+                    startupTool = definition.initialRequiredTool;
                     // currentIteration is zero after the first turn too; turnHigh distinguishes that from no turn yet.
                     const existing = await deps.getSession(request.childSessionId);
                     if ((existing?.turnHigh ?? -1) < 0) spec.initialRequiredTool = definition.initialRequiredTool;
                 }
             }
             // The runtime measured the prompt without a named agent's startup tool; a session refuses a larger item
-            // without telling the Workflow, so it is measured again as it is queued.
-            const tooLarge = workflowSessionMessageTooLarge(`The prompt of agent state ${request.stateId}`, spec.prompt, {
-                clientMessageId: spec.clientMessageId, sender: spec.sender,
-                ...(spec.initialRequiredTool ? { requiredTool: spec.initialRequiredTool } : {}),
-            });
-            if (tooLarge) return { refused: { code: "invalid_input" as const, message: tooLarge.message } };
+            // without telling the Workflow, so it is measured again as it is queued. When the prompt with its input inline no
+            // longer fits, the prompt with the input by reference is sent instead, if the runtime gave one and it fits.
+            // The startup tool is counted whenever the agent has one, also on a retry after the child's first turn (which
+            // queues no startup tool): every attempt then chooses the prompt the first one sent, which the child already
+            // has, so the spawn's record says how the child got its input. A cycle
+            // sent to a session whose turn is known to have run (sessionTurnRan) never queues it, so it is not counted there.
+            // Only when no prompt fits with the tool counted is the prompt measured as it is queued now: a prompt that fits
+            // as queued is never refused, and a later attempt, which queues no more than this one, makes the same choice.
+            const sizePrompt = (requiredTool: string | undefined): { inputByReference: boolean } | { tooLarge: { message: string } } => {
+                const queued = { clientMessageId: spec.clientMessageId, sender: spec.sender, ...(requiredTool ? { requiredTool } : {}) };
+                const inline = workflowSessionMessageTooLarge(`The prompt of agent state ${request.stateId}`, spec.prompt, queued);
+                if (!inline) return { inputByReference: false };
+                if (request.promptByReference === undefined) return { tooLarge: inline };
+                const byReference = workflowSessionMessageTooLarge(`The prompt of agent state ${request.stateId}, with its input passed by reference,`,
+                    request.promptByReference, queued);
+                return byReference ? { tooLarge: byReference } : { inputByReference: true };
+            };
+            const counted = request.sessionTurnRan ? spec.initialRequiredTool : startupTool;
+            let sized = sizePrompt(counted);
+            if ("tooLarge" in sized && counted !== spec.initialRequiredTool) sized = sizePrompt(spec.initialRequiredTool);
+            if ("tooLarge" in sized) return { refused: { code: "invalid_input" as const, message: sized.tooLarge.message } };
+            const inputByReference = sized.inputByReference;
+            if (inputByReference) spec.prompt = request.promptByReference!;
             try {
                 await deps.createChild(spec);
             } catch (error) {
@@ -302,7 +323,7 @@ export function createWorkflowAgentNodeHost(deps: WorkflowAgentHostDeps): Workfl
                 ? { model: made.model, reasoningEffort: made.reasoningEffort ?? null, contextTier: made.contextTier ?? null,
                     source: chosen && made.model === chosen.model ? "start" : "session" }
                 : null;
-            return { spawned: true as const, ...(used ? { used } : {}) };
+            return { spawned: true as const, ...(used ? { used } : {}), ...(inputByReference ? { inputByReference: true } : {}) };
         },
     };
 }

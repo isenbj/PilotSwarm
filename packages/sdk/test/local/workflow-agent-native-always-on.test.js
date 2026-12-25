@@ -93,8 +93,8 @@ describe("a Workflow agent node under the always-on flags: native tasks on, narr
         // Always on: the cluster and the owner set it OFF, and the session still has the native profiles and guidance.
         expect(run.agents).toEqual(expect.arrayContaining(["swarm-explore", "swarm-task"]));
         expect(systemPrompt(run.stateRequests[0])).toContain("## Native local delegation");
-        // The state's session is offered its limit and complete_workflow_node only, on every request.
-        for (const request of run.stateRequests) expect(names(request).sort()).toEqual([...LIMIT, "complete_workflow_node"].sort());
+        // The state's session is offered its limit, complete_workflow_node and read_workflow_node_input only, on every request.
+        for (const request of run.stateRequests) expect(names(request).sort()).toEqual([...LIMIT, "complete_workflow_node", "read_workflow_node_input"].sort());
         // The store_fact it guessed never reached the fact store.
         expect(run.stored).toEqual([]);
         expect(String(run.stateRequests[1].messages.at(-1).content)).toMatch(/Tool 'store_fact' does not exist/);

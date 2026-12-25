@@ -71,7 +71,7 @@ test("the workflow skills load from their own plugin directory, which no worker 
         `| \`carry\` | ${WORKFLOW_CARRY_MAX_BYTES / 1024} KiB |`, `| JSON nesting, anywhere | ${WORKFLOW_JSON_MAX_DEPTH} levels |`,
         `| Tool calls in one script visit (a live run) | ${SCRIPT_NODE_MAX_TOOL_CALLS} |`,
         `| ${WORKFLOW_SESSION_MESSAGE_MAX_BYTES / 1024} KiB (${WORKFLOW_SESSION_MESSAGE_MAX_BYTES.toLocaleString("en-US")} bytes) | the state fails \`invalid_input\` at once`,
-        "## Agent step input: keep it under about 50 KB"]) {
+        "## Agent step input: a large input is passed by reference", "`read_workflow_node_input`"]) {
         assert.ok(limits.prompt.includes(phrase), `workflow-limits covers: ${phrase}`);
     }
     // A child's end notice gives its values next to its fields (a model checked status "succeeded"); the values are pinned
