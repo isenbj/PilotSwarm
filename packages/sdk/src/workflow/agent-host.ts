@@ -8,6 +8,7 @@ import { effectiveLevel, SESSION_MAX_NESTING_LEVEL, type SessionLevelNode } from
 import type { WorkflowLineage } from "./store.js";
 import { pinnedAgentPackageId } from "../agent-package-pins.js";
 import type { JsonValue } from "./json.js";
+import { workflowSessionMessageTooLarge } from "./session-message-size.js";
 
 /**
  * Workflow agent states (design 03 agent node, R09 to R11, R16):
@@ -31,7 +32,10 @@ import type { JsonValue } from "./json.js";
  *   the agent in that same package; a worker installs the revision when the
  *   child's turn runs;
  * - gets one first prompt, the host-generated wrapper, sent as the
- *   workflow (never as a human), with the state's stable client message id.
+ *   workflow (never as a human), with the state's stable client message id;
+ *   a prompt larger than a session takes in one message
+ *   (WORKFLOW_SESSION_MESSAGE_MAX_BYTES) is refused invalid_input, and
+ *   nothing is created.
  *
  * A repeated spawn of the same node execution names the same session (its
  * id is derived from the node execution) and sends the same client message
@@ -42,6 +46,11 @@ import type { JsonValue } from "./json.js";
 export { SESSION_MAX_NESTING_LEVEL };
 /** The display name of the sender of an agent state's first prompt. */
 export const WORKFLOW_AGENT_PROMPT_SENDER = "workflow node invocation";
+
+/** The sender of an agent state's prompt: the Workflow's session, as an agent (never a human). */
+export function workflowAgentPromptSender(workflowSessionId: string): MessageSender {
+    return { kind: "agent", sessionId: workflowSessionId, display: WORKFLOW_AGENT_PROMPT_SENDER };
+}
 
 /** The session rows the host reads: lineage, owner and model. */
 export interface WorkflowAgentHostSessionRow {
@@ -212,7 +221,7 @@ export function createWorkflowAgentNodeHost(deps: WorkflowAgentHostDeps): Workfl
                         ...(workspace.workingDirectory ? { workspaceWorkingDirectory: workspace.workingDirectory } : {}) } : {}),
                 title: `Workflow step: ${request.stateId}`,
                 prompt: request.prompt, clientMessageId: request.clientMessageId,
-                sender: { kind: "agent", sessionId: request.workflowSessionId, display: WORKFLOW_AGENT_PROMPT_SENDER },
+                sender: workflowAgentPromptSender(request.workflowSessionId),
             };
             if (request.task.source === "agent") {
                 const task = request.task;
@@ -259,6 +268,13 @@ export function createWorkflowAgentNodeHost(deps: WorkflowAgentHostDeps): Workfl
                     if ((existing?.turnHigh ?? -1) < 0) spec.initialRequiredTool = definition.initialRequiredTool;
                 }
             }
+            // The runtime measured the prompt without a named agent's startup tool; a session refuses a larger item
+            // without telling the Workflow, so it is measured again as it is queued.
+            const tooLarge = workflowSessionMessageTooLarge(`The prompt of agent state ${request.stateId}`, spec.prompt, {
+                clientMessageId: spec.clientMessageId, sender: spec.sender,
+                ...(spec.initialRequiredTool ? { requiredTool: spec.initialRequiredTool } : {}),
+            });
+            if (tooLarge) return { refused: { code: "invalid_input" as const, message: tooLarge.message } };
             try {
                 await deps.createChild(spec);
             } catch (error) {

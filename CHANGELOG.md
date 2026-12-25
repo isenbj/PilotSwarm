@@ -50,6 +50,18 @@ the child takes its own default. The orchestration's spawn path follows the
 same rule. Sessions that an earlier delete left waiting stay as they are:
 switch them, or create a provider with the old name.
 
+### A Workflow message too large for a session fails its step at once
+
+An agent session takes at most 61,440 bytes in one message. A larger one was
+refused by the session (`session.fifo_overflow`) and the Workflow was never
+told, so an agent step whose prompt (its input, schemas and task) was too large
+waited for its deadline. Now the Workflow measures every message before it
+queues it: an agent step's prompt, a `send` and a `request` that are too large
+fail the step with `invalid_input`, naming the size and the limit, and nothing
+is sent. A notice to the parent session that is too large is recorded as a
+failed notice. Keep an agent step's input under about 50 KB, and pass large
+data by artifact or fact key (`workflow-limits`).
+
 ### Sub-agents can call their MCP servers again
 
 PilotSwarm 0.8.12 introduced a permission check that rejected authorized MCP

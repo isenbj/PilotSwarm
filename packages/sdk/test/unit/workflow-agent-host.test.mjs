@@ -23,7 +23,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
     clientWorkflowAgentChildCreator, createWorkflowAgentNodeHost, sessionLevel, SESSION_MAX_NESTING_LEVEL, WORKFLOW_AGENT_PROMPT_SENDER,
+    workflowAgentPromptSender,
 } from "../../dist/workflow/agent-host.js";
+import { WORKFLOW_SESSION_MESSAGE_MAX_BYTES, workflowSessionMessageBytes } from "../../dist/workflow/session-message-size.js";
 
 const OWNER = { provider: "test", subject: "alice", email: null, displayName: null };
 
@@ -284,4 +286,29 @@ test("review DRR-1: a create that finds the agent session deleted is refused una
         createChild: async () => { throw new Error("connection reset"); },
     });
     await assert.rejects(flaky.spawn(request()), /connection reset/);
+});
+
+test("a prompt larger than a session takes in one message is refused invalid_input at once, and nothing is created", async () => {
+    const message = { clientMessageId: request().clientMessageId, sender: workflowAgentPromptSender("W") };
+    const sized = (bytes, queued = message) => "x".repeat(bytes - workflowSessionMessageBytes("", queued));
+    const { host, created } = hostOver(rows());
+    // A script stage that hands about 85 KB to an agent stage: the agent stage used to wait for its deadline.
+    const refused = await host.spawn(request({ prompt: "x".repeat(85_000) }));
+    assert.equal(refused.refused.code, "invalid_input");
+    assert.match(refused.refused.message, new RegExp(`^The prompt of agent state review is \\d+ bytes, over the ${WORKFLOW_SESSION_MESSAGE_MAX_BYTES}-byte limit `
+        + "of one message to an agent session\\. Nothing was sent\\. Pass large data as an artifact or a fact"));
+    assert.deepEqual(created, []);
+    // 50 KB goes through; a prompt exactly at the limit goes too.
+    assert.deepEqual(await host.spawn(request({ prompt: "x".repeat(50_000) })), { spawned: true });
+    assert.deepEqual(await host.spawn(request({ prompt: sized(WORKFLOW_SESSION_MESSAGE_MAX_BYTES) })), { spawned: true });
+    assert.equal(created.length, 2);
+
+    // A named agent's startup tool is queued with its first prompt: a prompt that fits alone is refused with it.
+    const named = hostOver(rows(), { starter: { name: "starter", tools: ["startup_lookup"], initialRequiredTool: "startup_lookup" } });
+    const task = { source: "agent", name: "starter", package: null, version: null };
+    const withTool = { ...message, requiredTool: "startup_lookup" };
+    assert.equal((await named.host.spawn(request({ task, prompt: sized(WORKFLOW_SESSION_MESSAGE_MAX_BYTES) }))).refused?.code, "invalid_input");
+    assert.deepEqual(named.created, []);
+    assert.deepEqual(await named.host.spawn(request({ task, prompt: sized(WORKFLOW_SESSION_MESSAGE_MAX_BYTES, withTool) })), { spawned: true });
+    assert.equal(named.created[0].initialRequiredTool, "startup_lookup");
 });
