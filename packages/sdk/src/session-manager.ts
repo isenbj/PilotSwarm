@@ -64,6 +64,7 @@ import type { WorkflowIRAgent } from "./workflow/compiler.js";
 import type { WorkflowAgentDefinition } from "./workflow/agent-host.js";
 import { COPILOT_NATIVE_TOOL_NAMES } from "./reserved-tool-names.js";
 import { createWorkflowToolExecutor, type WorkflowToolExecutor } from "./workflow/tool-executor.js";
+import { SCRIPT_NODE_MAX_TOOL_CALLS } from "./workflow/runner.js";
 import type { WorkflowScriptInvocation } from "./types.js";
 import { WORKFLOW_CONTEXT_STUB, WORKFLOW_SKILLS_DIR, WORKFLOW_TEST_MODE_SKILLS_DIR, withWorkflowSkillsListed, workflowAwareSchedulingTool, workflowSessionGuidance, type WorkflowContextMode } from "./workflow/guidance.js";
 import { workflowTestModeFromEnv } from "./workflow/test-mode-switch.js";
@@ -6504,6 +6505,8 @@ export class SessionManager {
             executor = await withinDeadline(createWorkflowToolExecutor({
                 session: ready.managed.getWorkflowToolSession() as any, grants: binding.tools,
                 excludedTools: binding.excludedTools,
+                // A script node's calls all go through this executor: it allows what the runner allows per node.
+                maxCalls: SCRIPT_NODE_MAX_TOOL_CALLS,
                 // Each call in its turn: its authority, bounded and stopped by the script's end, then the shared checks
                 // after it and just before it runs (E1b-R2).
                 authorize: name => authorize("The script ended; its workflow tool call did not run.", name), check: refuseIfShut, dispose, serially,
