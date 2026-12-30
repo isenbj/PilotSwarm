@@ -5,6 +5,7 @@ import { SessionManager } from "../../dist/session-manager.js";
 import { createWorkflowToolExecutor } from "../../dist/workflow/tool-executor.js";
 import { captureWorkflowTools } from "../../dist/workflow/tool-policy.js";
 import { registerWorkflow, WORKFLOW_ACTIVITIES } from "../../dist/workflow/runtime.js";
+import { SCRIPT_NODE_MAX_TOOL_CALLS } from "../../dist/workflow/runner.js";
 
 const provenance = (node = "node-1") => ({
     kind: "script", workflowSessionId: "workflow", runId: "run-1", nodeExecutionId: node, stateId: "publish",
@@ -305,6 +306,29 @@ test("manager preserves provenance and in-flight cancellation through prepared h
         release.resolve();
         await Promise.allSettled([firstCall, secondCall].filter(Boolean));
         for (const executor of executors) await executor.close();
+    }
+});
+
+test("manager's script executor allows the runner's per-node tool call limit, not the executor default", async () => {
+    const f = fixture();
+    const manager = new SessionManager(undefined, null, {});
+    manager.sessionCatalog = { getSession: async () => ({ rootSessionId: "parent" }) };
+    manager.authorizeWorkflowTools = async () => {};
+    manager.getOrCreate = async () => f.managed;
+    manager.releaseWorkspace = async () => ({ released: false, cancelled: 0 });
+    f.managed.activeBackgroundTasks = async () => [];
+    f.managed.cancelBackgroundTasks = async () => {};
+    f.managed.destroy = async () => {};
+    const binding = { config: {}, tools: captureWorkflowTools(f.metadata), excludedTools: [] };
+    const executor = await manager.openWorkflowToolExecutor("workflow", binding, 1, { invocation: provenance() });
+    try {
+        assert.ok(SCRIPT_NODE_MAX_TOOL_CALLS > 100);
+        for (let i = 0; i < SCRIPT_NODE_MAX_TOOL_CALLS; i++) await executor.call("observe", {});
+        assert.equal(f.seen.length, SCRIPT_NODE_MAX_TOOL_CALLS);
+        await assert.rejects(executor.call("observe", {}), /limit exceeded/);
+        assert.equal(f.seen.length, SCRIPT_NODE_MAX_TOOL_CALLS);
+    } finally {
+        await executor.close();
     }
 });
 

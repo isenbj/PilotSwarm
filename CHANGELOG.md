@@ -37,6 +37,13 @@ session resumed in those seconds failed with it. Now:
 together with a package id can never resolve, so that one still fails at once.
 The orchestration is unchanged.
 
+### A Workflow script can make 500 tool calls
+
+A script step in a live run could make only 100 tool calls, although its limit is 500.
+Call 101 failed with "Workflow tool call limit exceeded." Now the step can make all 500,
+and call 501 is the first that is refused. A Workflow test run stays at 100 tool calls for
+one visit of a script step.
+
 ## 0.8.30 — 2026-12-31
 
 **Upgrade: stop every process of the old version, deploy, then start the new
